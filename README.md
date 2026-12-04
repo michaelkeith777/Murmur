@@ -27,6 +27,14 @@ double-tap caps lock, auto-capitals, double-space for a period) with a big mic b
 the right. ⌨ goes back to your regular keyboard (long-press for the picker), ↶ undoes the
 last dictation.
 
+## What's new in 2.3
+- **Listen mode** (👂): tap one button and Murmur hears the room through the phone's microphone and shows what people say in your language as big live captions, a sentence or so at a time. AI speech-to-text (Whisper large v3 on Groq) detects the language, or pick it for better accuracy; the AI then translates with the last few lines as context.
+- Optional **Read aloud** into your earbuds. On the phone speaker, listening pauses while it reads so it doesn't hear itself.
+- Keeps going with the screen off (a notification with Stop). Stops by itself after 10 quiet minutes.
+- **Audio is never recorded or saved.** Each piece of speech is sent from memory and dropped. Captions stay on screen only, until you tap Save (a text file in Downloads/Murmur).
+- The holographic core (Pilot's look) with lasers from the room's sound into the core. Layout fits the Fold's cover and inner screens.
+- Open it from its own "Murmur Listen" icon, the 👂 Listen chip under 文A on the keyboard, or Murmur's settings.
+
 ## What's new in 2.2.1
 
 - **Facebook Messenger works.** Messenger draws its chat's name and messages without the usual text views, so Murmur read nothing there and the bar said "open a chat". Murmur now reads any view's text or description, takes "Active 5 minutes ago", "Seen" and the top bar's buttons out, and finds the messages between the top bar and the message box even when the chat's list isn't a standard one.

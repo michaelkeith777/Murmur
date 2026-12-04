@@ -47,6 +47,9 @@ public class MainActivity extends Activity {
         View convo = findViewById(R.id.open_conversation);
         if (convo != null) convo.setOnClickListener(v ->
                 startActivity(new Intent(this, ConversationActivity.class)));
+        View listen = findViewById(R.id.open_listen);
+        if (listen != null) listen.setOnClickListener(v ->
+                startActivity(new Intent(this, ListenActivity.class)));
         View live = findViewById(R.id.open_live);
         if (live != null) live.setOnClickListener(v ->
                 startActivity(new Intent(this, LiveTranslateActivity.class)));

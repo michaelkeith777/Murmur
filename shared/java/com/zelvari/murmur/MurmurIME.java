@@ -1509,6 +1509,9 @@ public class MurmurIME extends InputMethodService {
         if (conversationIntent() != null) {
             toneList.addView(languageChip("💬 Conversation", 0xFF475569, this::openConversation));
         }
+        if (listenIntent() != null) {
+            toneList.addView(languageChip("👂 Listen", 0xFF0E7490, this::openListen));
+        }
         for (String[] l : Translate.sendable(this)) {
             final String name = l[0];
             boolean picked = on && name.equals(current);
@@ -2294,6 +2297,26 @@ public class MurmurIME extends InputMethodService {
         if (pm == null) return null;
         Intent i = new Intent().setClassName(getPackageName(), "com.zelvari.murmur.ConversationActivity");
         return pm.resolveActivity(i, 0) == null ? null : i;
+    }
+
+    /** Listen mode's screen, which only the phone app has (not the watch). */
+    private Intent listenIntent() {
+        android.content.pm.PackageManager pm = getPackageManager();
+        if (pm == null) return null;
+        Intent i = new Intent().setClassName(getPackageName(), "com.zelvari.murmur.ListenActivity");
+        return pm.resolveActivity(i, 0) == null ? null : i;
+    }
+
+    private void openListen() {
+        Intent i = listenIntent();
+        if (i == null) return;
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+            requestHideSelf(0);
+        } catch (RuntimeException e) {
+            render("Couldn't open Listen mode");
+        }
     }
 
     private void openConversation() {

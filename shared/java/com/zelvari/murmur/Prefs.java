@@ -47,6 +47,10 @@ final class Prefs {
     static final String CONVO_SPEAK = "convo_speak";
     static final String CONVO_HANDS_FREE = "convo_hands_free";
     static final String CONVO_FACE = "convo_face";
+    /** Listen mode: the room's language ("" = detect it), reading aloud, and caption text size (sp). */
+    static final String LISTEN_FROM = "listen_from";
+    static final String LISTEN_SPEAK = "listen_speak";
+    static final String LISTEN_SIZE = "listen_size";
     /** Texting mode: what he sends goes out in their language, and their replies come back in his. */
     static final String TEXTING = "texting";
     /** The latest incoming message, translated (set by the notification reader or a copy). */

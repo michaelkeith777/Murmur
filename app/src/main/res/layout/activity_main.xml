@@ -65,6 +65,13 @@
             android:layout_marginTop="10dp"
             android:text="💬 Conversation mode: talk with someone in another language" />
 
+        <Button
+            android:id="@+id/open_listen"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="👂 Listen mode: understand everyone in the room, live" />
+
         <TextView style="@style/Section" android:text="TEXTING MODE · LIVE TRANSLATE" />
         <Button
             android:id="@+id/open_live"
