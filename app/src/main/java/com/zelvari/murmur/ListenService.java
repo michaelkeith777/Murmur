@@ -15,13 +15,8 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
-import android.media.MediaPlayer;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.media.MediaRecorder;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -29,7 +24,6 @@ import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 
-import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
@@ -37,10 +31,8 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -76,10 +68,6 @@ public class ListenService extends Service {
         String original = "", language = "", english = "";
         /** Seconds of speech it covers. */
         double seconds;
-        /** Which voice said it (0 = Voice A…), or -1 when unknown. */
-        int speaker = -1;
-        /** His own words from Talk back: original is what he said, english is it in their language. */
-        boolean mine;
 
         Caption(int id) {
             this.id = id;
@@ -99,16 +87,6 @@ public class ListenService extends Service {
     private static Watcher watcher;
     private static volatile ListenService self;
     private static final AtomicInteger NEXT_ID = new AtomicInteger(1);
-    /** Talk back: idle, hearing him, or translating what he said. */
-    static final int TALK_IDLE = 0, TALK_HEARING = 1, TALK_SENDING = 2;
-    static volatile int talkState = TALK_IDLE;
-    /** His latest words in their language, for the cover screen. */
-    static volatile String outText = "", outLanguage = "";
-    /** True while listening runs on the phone itself (offline mode). */
-    static volatile boolean offlineEngine;
-    /** How many different voices have been heard this session (labels show once there are two). */
-    static volatile int voicesSeen;
-    private static volatile double offlineLevel;
 
     static void watch(Watcher w) {
         watcher = w;
@@ -117,18 +95,12 @@ public class ListenService extends Service {
     /** How loud the room is now (0 to 1), and whether someone is talking, for the animation. */
     static double level() {
         ListenService s = self;
-        if (s == null || !listening) return 0;
-        ListenAudio.Utterance u = s.utterance;
-        if (u != null) return u.level();
-        if (offlineEngine) return offlineLevel;
-        return s.segmenter == null ? 0 : s.segmenter.level();
+        return s == null || s.segmenter == null || !listening ? 0 : s.segmenter.level();
     }
 
     static boolean hearingSomeone() {
         ListenService s = self;
-        if (s == null || !listening) return false;
-        if (offlineEngine) return s.liveCap != null;
-        return s.segmenter != null && s.segmenter.talking();
+        return s != null && s.segmenter != null && listening && s.segmenter.talking();
     }
 
     /** Pieces of speech sent or waiting that haven't come back yet. */
@@ -178,27 +150,7 @@ public class ListenService extends Service {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Object lock = new Object();
-    /** A piece of speech waiting to be sent, and whose voice it is (-2 until worked out). */
-    private static final class Piece {
-        final short[] pcm;
-        int speaker = -2;
-
-        Piece(short[] pcm) {
-            this.pcm = pcm;
-        }
-    }
-
-    private final ArrayDeque<Piece> queue = new ArrayDeque<>();
-    private final ListenAudio.Speakers speakers = new ListenAudio.Speakers();
-    private final boolean[] voiceHeard = new boolean[ListenAudio.Speakers.MAX];
-    private volatile ListenAudio.Utterance utterance;
-    private ExecutorService talker;
-    private volatile boolean playingOut;
-    private ListenOffline offline;
-    private Caption liveCap;
-    private boolean autoOffline;
-    private ConnectivityManager.NetworkCallback netWatch;
-    private final Map<String, Long> lastAlert = new HashMap<>();
+    private final ArrayDeque<short[]> queue = new ArrayDeque<>();
     private final AtomicInteger inFlight = new AtomicInteger();
     private ExecutorService hearer, translator;
     private boolean hearerBusy;
@@ -259,9 +211,8 @@ public class ListenService extends Service {
             stopListening("Murmur needs the microphone to listen");
             return;
         }
-        boolean wantOffline = Prefs.flag(this, Prefs.LISTEN_OFFLINE, false);
         key = Prefs.get(this, Prefs.API_KEY, "");
-        if (key.isEmpty() && !wantOffline) {
+        if (key.isEmpty()) {
             stopListening("Add your API key in Murmur's settings first");
             return;
         }
@@ -272,25 +223,6 @@ public class ListenService extends Service {
         from = Prefs.get(this, Prefs.LISTEN_FROM, "");
         to = Translate.mine(this);
 
-        hearer = Executors.newSingleThreadExecutor();
-        translator = Executors.newSingleThreadExecutor();
-        talker = Executors.newSingleThreadExecutor();
-        speakers.clear();
-        java.util.Arrays.fill(voiceHeard, false);
-        voicesSeen = 0;
-        lastAlert.clear();
-        failuresInARow = 0;
-        talkState = TALK_IDLE;
-        autoOffline = false;
-        listening = true;
-        startTts();
-        boolean ok = wantOffline ? startOffline() : startCapture();
-        if (!ok) return;
-        notifyWatcher();
-    }
-
-    /** Online: the phone's microphone, cut into pieces for the AI. Returns false if it couldn't. */
-    private boolean startCapture() {
         int min = AudioRecord.getMinBufferSize(ListenAudio.RATE, AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT);
         int size = Math.max(min, ListenAudio.RATE); // half a second of room
@@ -298,7 +230,7 @@ public class ListenService extends Service {
         if (recorder == null) recorder = makeRecorder(MediaRecorder.AudioSource.MIC, size);
         if (recorder == null) {
             stopListening("Couldn't open the microphone. Another app may be using it");
-            return false;
+            return;
         }
         useBuiltInMic(recorder);
         try {
@@ -306,18 +238,23 @@ public class ListenService extends Service {
         } catch (RuntimeException e) {
             releaseRecorder();
             stopListening("Couldn't open the microphone. Another app may be using it");
-            return false;
+            return;
         }
         if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
             releaseRecorder();
             stopListening("The microphone is busy. Close any call or recorder and try again");
-            return false;
+            return;
         }
-        offlineEngine = false;
+
+        hearer = Executors.newSingleThreadExecutor();
+        translator = Executors.newSingleThreadExecutor();
         segmenter = new ListenAudio.Segmenter(this::onSegment);
+        failuresInARow = 0;
         lastSpeechAt = SystemClock.elapsedRealtime();
+        listening = true;
         capturing = true;
         setStatus("Listening", false);
+        startTts();
 
         final AudioRecord rec = recorder;
         capture = new Thread(() -> {
@@ -329,29 +266,14 @@ public class ListenService extends Service {
                 } catch (RuntimeException e) {
                     n = -1;
                 }
-                if (!capturing) return;
                 if (n < 0) {
                     ui.post(() -> stopListening("The microphone stopped. Tap Start to listen again"));
                     return;
                 }
                 ListenAudio.Segmenter s = segmenter;
                 if (s == null) continue;
-                // Talk back: his turn goes to its own collector, not to the room's captions.
-                ListenAudio.Utterance u = utterance;
-                if (u != null) {
-                    s.reset();
-                    lastSpeechAt = SystemClock.elapsedRealtime();
-                    if (u.feed(buf, n)) {
-                        utterance = null;
-                        final short[] said = u.pcm();
-                        ExecutorService t = talker;
-                        if (t != null && !t.isShutdown()) t.execute(() -> talkOnline(said));
-                    }
-                    continue;
-                }
-                // Murmur speaking aloud would hear itself; skip that. Talk back always plays on
-                // the speaker, so it's skipped even with earbuds in.
-                if (playingOut || (speaking.get() > 0 && !headphones())) {
+                // Murmur reading aloud through the phone's speaker would hear itself; skip that.
+                if (speaking.get() > 0 && !headphones()) {
                     s.reset();
                     lastSpeechAt = SystemClock.elapsedRealtime();
                     continue;
@@ -365,208 +287,7 @@ public class ListenService extends Service {
             }
         }, "murmur-listen");
         capture.start();
-        return true;
-    }
-
-    /** Stops the online microphone. {@code keep} sends what was being said before stopping. */
-    private void stopCapture(boolean keep) {
-        capturing = false;
-        Thread t = capture;
-        capture = null;
-        if (t != null) {
-            try {
-                t.join(600);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        ListenAudio.Segmenter s = segmenter;
-        if (s != null && keep) s.flush();
-        segmenter = null;
-        utterance = null;
-        releaseRecorder();
-    }
-
-    // ---- offline mode -----------------------------------------------------------------------
-
-    /** Offline: the phone's own speech recognition and translator. Returns false if it couldn't. */
-    private boolean startOffline() {
-        from = Prefs.get(this, Prefs.LISTEN_FROM, "");
-        if (from.isEmpty()) {
-            stopListening("Offline mode needs to know what they're speaking. Pick their language at the top");
-            return false;
-        }
-        if (ListenOffline.mlCode(from) == null) {
-            stopListening("Offline mode can't translate " + from + " yet");
-            return false;
-        }
-        offlineEngine = true;
-        offline = new ListenOffline(this, from, new ListenOffline.Listener() {
-            @Override public void onPartial(String text) {
-                if (!listening) return;
-                if (liveCap == null) {
-                    liveCap = new Caption(NEXT_ID.getAndIncrement());
-                    liveCap.language = from;
-                    addCaption(liveCap);
-                }
-                liveCap.original = text;
-                lastSpeechAt = SystemClock.elapsedRealtime();
-                notifyWatcher();
-            }
-
-            @Override public void onFinal(String text) {
-                if (!listening) return;
-                Caption cap = liveCap != null ? liveCap : new Caption(NEXT_ID.getAndIncrement());
-                if (liveCap == null) addCaption(cap);
-                liveCap = null;
-                cap.original = text;
-                cap.language = from;
-                cap.state = Caption.TRANSLATING;
-                lastSpeechAt = SystemClock.elapsedRealtime();
-                notifyWatcher();
-                runTranslate(() -> translateOffline(cap));
-            }
-
-            @Override public void onLevel(double level) {
-                offlineLevel = level;
-            }
-
-            @Override public void onProblem(String message, boolean fatal) {
-                if (fatal) {
-                    if (liveCap != null) {
-                        removeCaption(liveCap);
-                        liveCap = null;
-                    }
-                    stopListening(message);
-                } else {
-                    setStatus(message, true);
-                    notifyWatcher();
-                }
-            }
-        });
-        offline.start();
-        lastSpeechAt = SystemClock.elapsedRealtime();
-        setStatus(autoOffline ? "✈ No signal: listening offline" : "✈ Listening offline", false);
-        ui.postDelayed(quietCheck, 30000);
-        return true;
-    }
-
-    private final Runnable quietCheck = new Runnable() {
-        @Override public void run() {
-            if (!listening || !offlineEngine) return;
-            if (SystemClock.elapsedRealtime() - lastSpeechAt > QUIET_STOP_MS) {
-                stopListening("Stopped after 10 quiet minutes");
-                return;
-            }
-            ui.postDelayed(this, 30000);
-        }
-    };
-
-    private void stopOffline() {
-        ui.removeCallbacks(quietCheck);
-        ListenOffline o = offline;
-        offline = null;
-        if (o != null) o.stop();
-        if (liveCap != null) {
-            if (liveCap.original.isEmpty()) removeCaption(liveCap);
-            else {
-                Caption cap = liveCap;
-                cap.state = Caption.TRANSLATING;
-                runTranslate(() -> translateOffline(cap));
-            }
-            liveCap = null;
-        }
-        offlineEngine = false;
-    }
-
-    private void translateOffline(Caption cap) {
-        String out;
-        try {
-            out = ListenOffline.translate(cap.original, cap.language, to);
-        } catch (IOException e) {
-            out = null;
-            final String why = e.getMessage();
-            ui.post(() -> setStatus(why, true));
-        }
-        final String english = out;
-        ui.post(() -> finishCaption(cap, english));
-    }
-
-    /** Whether offline mode is ready for the language in the room (its packs were downloaded). */
-    private boolean offlineReady() {
-        String f = Prefs.get(this, Prefs.LISTEN_FROM, "");
-        return !f.isEmpty() && f.equals(Prefs.get(this, Prefs.LISTEN_OFFLINE_READY, ""));
-    }
-
-    /** No signal: carries on with offline mode, and comes back online when the signal does. */
-    private void goOfflineForNow() {
-        if (!listening || offlineEngine || !offlineReady()) return;
-        stopCapture(false);
-        autoOffline = true;
-        if (!startOffline()) return;
-        watchForSignal();
         notifyWatcher();
-    }
-
-    private void watchForSignal() {
-        if (Build.VERSION.SDK_INT < 24 || netWatch != null) return;
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-            if (cm == null) return;
-            netWatch = new ConnectivityManager.NetworkCallback() {
-                @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) {
-                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                        ui.post(() -> {
-                            if (listening && offlineEngine && autoOffline) switchEngine(false);
-                        });
-                    }
-                }
-            };
-            cm.registerDefaultNetworkCallback(netWatch);
-        } catch (RuntimeException e) {
-            netWatch = null;
-        }
-    }
-
-    private void unwatchSignal() {
-        ConnectivityManager.NetworkCallback w = netWatch;
-        netWatch = null;
-        if (w == null) return;
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-            if (cm != null) cm.unregisterNetworkCallback(w);
-        } catch (RuntimeException ignored) {
-        }
-    }
-
-    /** Switches between online and offline while listening. */
-    private void switchEngine(boolean toOffline) {
-        if (!listening || toOffline == offlineEngine) return;
-        cancelTalk();
-        if (toOffline) {
-            stopCapture(true);
-            autoOffline = false;
-            unwatchSignal();
-            startOffline();
-        } else {
-            stopOffline();
-            autoOffline = false;
-            unwatchSignal();
-            if (Prefs.get(this, Prefs.API_KEY, "").isEmpty()) {
-                stopListening("Add your API key in Murmur's settings first");
-                return;
-            }
-            key = Prefs.get(this, Prefs.API_KEY, "");
-            startCapture();
-        }
-        notifyWatcher();
-    }
-
-    /** Offline mode on or off from the screen; applies at once when listening. */
-    static void setOffline(Context c, boolean on) {
-        Prefs.sp(c).edit().putBoolean(Prefs.LISTEN_OFFLINE, on).apply();
-        ListenService s = self;
-        if (s != null && listening) s.switchEngine(on);
     }
 
     private AudioRecord makeRecorder(int source, int size) {
@@ -632,12 +353,12 @@ public class ListenService extends Service {
     private void onSegment(short[] pcm, boolean forced) {
         boolean start;
         synchronized (lock) {
-            queue.add(new Piece(pcm));
+            queue.add(pcm);
             // While the connection is down, keep only the newest stretch waiting.
             int total = 0;
-            for (Piece p : queue) total += p.pcm.length;
+            for (short[] p : queue) total += p.length;
             while (total > MAX_BACKLOG && queue.size() > 1) {
-                total -= queue.removeFirst().pcm.length;
+                total -= queue.removeFirst().length;
                 inFlight.decrementAndGet();
             }
             start = !hearerBusy;
@@ -657,40 +378,27 @@ public class ListenService extends Service {
      */
     private void drain() {
         while (true) {
-            List<Piece> waiting;
+            List<short[]> batch = new ArrayList<>();
+            int pieces;
             synchronized (lock) {
                 if (queue.isEmpty()) {
                     hearerBusy = false;
                     return;
                 }
-                waiting = new ArrayList<>(queue);
-            }
-            // Whose voice each piece is; pieces from one person go together, a new voice starts a new line.
-            List<short[]> batch = new ArrayList<>();
-            int speaker = -1;
-            for (Piece p : waiting) {
-                if (p.speaker == -2) p.speaker = speakers.assign(ListenAudio.voiceOf(p.pcm));
-                if (!batch.isEmpty() && p.speaker >= 0 && speaker >= 0 && p.speaker != speaker) break;
-                if (speaker < 0) speaker = p.speaker;
-                batch.add(p.pcm);
+                batch.addAll(queue);
             }
             short[][] joined = new short[1][];
-            int pieces = ListenAudio.merge(batch, MAX_MERGE, joined);
+            pieces = ListenAudio.merge(batch, MAX_MERGE, joined);
             synchronized (lock) {
                 for (int k = 0; k < pieces; k++) queue.removeFirst();
             }
-            if (speaker >= 0 && speaker < voiceHeard.length && !voiceHeard[speaker]) {
-                voiceHeard[speaker] = true;
-                voicesSeen++;
-            }
-            hearOne(joined[0], pieces, speaker);
+            hearOne(joined[0], pieces);
         }
     }
 
-    private void hearOne(short[] pcm, int pieces, int speaker) {
+    private void hearOne(short[] pcm, int pieces) {
         final Caption cap = new Caption(NEXT_ID.getAndIncrement());
         cap.seconds = pcm.length / (double) ListenAudio.RATE;
-        cap.speaker = speaker;
         ui.post(() -> {
             addCaption(cap);
             notifyWatcher();
@@ -733,8 +441,6 @@ public class ListenService extends Service {
                     failuresInARow++;
                     setStatus(listening ? "No connection. Still listening, I'll catch up when it's back"
                             : "No connection", true);
-                    // Packs downloaded for this language: carry on offline instead of missing more.
-                    if (failuresInARow >= 2) goOfflineForNow();
                 } else {
                     removeCaption(cap);
                     stopListening(p);
@@ -767,11 +473,8 @@ public class ListenService extends Service {
         });
         final String earlier = earlierContext();
         inFlight.incrementAndGet();
-        runTranslate(() -> translate(cap, said, language, earlier));
-    }
-
-    private void runTranslate(Runnable job) {
         ExecutorService t = translator;
+        Runnable job = () -> translate(cap, said, language, earlier);
         if (t != null && !t.isShutdown()) t.execute(job);
         else new Thread(job).start();
     }
@@ -795,25 +498,21 @@ public class ListenService extends Service {
         }
         inFlight.decrementAndGet();
         final String english = out;
-        ui.post(() -> finishCaption(cap, english));
-    }
-
-    /** Main thread: a caption's translation is back (null when it failed, "" when there were no words). */
-    private void finishCaption(Caption cap, String english) {
-        if (english == null) {
-            // Show what was said, so nothing is lost; the translation can be retried by tapping.
-            cap.english = "";
-            cap.state = Caption.MISSED;
-        } else if (english.isEmpty()) {
-            removeCaption(cap);
-        } else {
-            cap.english = english;
-            cap.state = Caption.DONE;
-            speak(english);
-            updateNote(english);
-            checkAlert(cap);
-        }
-        notifyWatcher();
+        ui.post(() -> {
+            if (english == null) {
+                // Show what was said, so nothing is lost; the translation can be retried by tapping.
+                cap.english = "";
+                cap.state = Caption.MISSED;
+            } else if (english.isEmpty()) {
+                removeCaption(cap);
+            } else {
+                cap.english = english;
+                cap.state = Caption.DONE;
+                speak(english);
+                updateNote(english);
+            }
+            notifyWatcher();
+        });
     }
 
     /** Tries a caption again (tapped after a dropped connection, when its words came back). */
@@ -831,9 +530,8 @@ public class ListenService extends Service {
         new Thread(() -> {
             String out;
             try {
-                if (cap.language.equalsIgnoreCase(to)) out = cap.original;
-                else if (offlineEngine) out = ListenOffline.translate(cap.original, cap.language, to);
-                else out = AiClient.listen(base, key, llm, cap.original, cap.language, to, "");
+                out = cap.language.equalsIgnoreCase(to) ? cap.original
+                        : AiClient.listen(base, key, llm, cap.original, cap.language, to, "");
             } catch (IOException e) {
                 out = null;
             }
@@ -865,7 +563,7 @@ public class ListenService extends Service {
         synchronized (CAPTIONS) {
             for (int i = CAPTIONS.size() - 1; i >= 0 && i >= CAPTIONS.size() - 3; i--) {
                 Caption c = CAPTIONS.get(i);
-                if (!c.mine && !c.original.isEmpty()) {
+                if (!c.original.isEmpty()) {
                     out[0] = c.original;
                     break;
                 }
@@ -897,269 +595,6 @@ public class ListenService extends Service {
         }
     }
 
-    // ---- talk back --------------------------------------------------------------------
-
-    /**
-     * Talk back: tap once and say something in his language; it's said out loud in theirs, shown
-     * on the cover screen, and added to the captions. Tap again to finish early.
-     */
-    static void talkBack() {
-        ListenService s = self;
-        if (s == null || !listening) return;
-        s.toggleTalk();
-    }
-
-    private void toggleTalk() {
-        if (talkState == TALK_SENDING) return;
-        if (talkState == TALK_HEARING) {
-            ListenAudio.Utterance u = utterance;
-            if (u != null) u.finish();
-            if (offline != null) offline.finishOnce();
-            return;
-        }
-        stopSpeaking();
-        talkState = TALK_HEARING;
-        if (offlineEngine && offline != null) {
-            offline.listenOnce(to, this::talkOffline);
-        } else {
-            utterance = new ListenAudio.Utterance();
-        }
-        notifyWatcher();
-    }
-
-    private void cancelTalk() {
-        utterance = null;
-        talkState = TALK_IDLE;
-    }
-
-    /** The language to answer the room in. */
-    private String theirLanguage() {
-        return answerLanguage(this);
-    }
-
-    /** The room's language, for talk back and the cover screen: picked, last heard, or the usual one. */
-    static String answerLanguage(Context c) {
-        String mine = Translate.mine(c);
-        List<String> heard = new ArrayList<>();
-        synchronized (CAPTIONS) {
-            for (int i = CAPTIONS.size() - 1; i >= 0 && heard.size() < 12; i--) {
-                Caption cap = CAPTIONS.get(i);
-                if (!cap.mine && !cap.language.isEmpty()) heard.add(cap.language);
-            }
-        }
-        return ListenAudio.theirLanguage(Prefs.get(c, Prefs.LISTEN_FROM, ""), heard, mine, Translate.theirs(c));
-    }
-
-    /** Worker thread: what he said, online. */
-    private void talkOnline(short[] pcm) {
-        if (pcm.length == 0) {
-            ui.post(() -> talkDone("Didn't catch that. Tap Talk back and try again"));
-            return;
-        }
-        ui.post(() -> {
-            talkState = TALK_SENDING;
-            notifyWatcher();
-        });
-        String theirs = theirLanguage();
-        String said = null, out = null;
-        try {
-            byte[] wav = ListenAudio.wav(ListenAudio.normalize(pcm));
-            AiClient.Heard h = AiClient.hear(base, key, stt, wav, Translate.iso(to), "");
-            said = h.text;
-            if (!said.isEmpty()) out = AiClient.interpret(base, key, llm, said, to, theirs, "");
-        } catch (IOException e) {
-            final String why = rejected(e) ? e.getMessage() : "No connection, so it wasn't translated";
-            final String words = said;
-            ui.post(() -> {
-                if (words != null && !words.isEmpty()) addMine(words, "", theirs, false);
-                talkDone(why);
-            });
-            return;
-        }
-        final String words = said, theirWords = out;
-        ui.post(() -> {
-            if (words == null || words.isEmpty()) {
-                talkDone("Didn't catch that. Tap Talk back and try again");
-                return;
-            }
-            addMine(words, theirWords == null ? "" : theirWords, theirs, true);
-            talkDone(null);
-        });
-    }
-
-    /** Main thread: what he said, offline. */
-    private void talkOffline(String said) {
-        if (said == null || said.isEmpty()) {
-            talkDone("Didn't catch that. Tap Talk back and try again");
-            return;
-        }
-        talkState = TALK_SENDING;
-        notifyWatcher();
-        final String theirs = theirLanguage();
-        runTranslate(() -> {
-            String out;
-            try {
-                out = ListenOffline.translate(said, to, theirs);
-            } catch (IOException e) {
-                out = null;
-            }
-            final String o = out;
-            ui.post(() -> {
-                addMine(said, o == null ? "" : o, theirs, o != null);
-                talkDone(o == null ? "The offline " + theirs + " pack isn't downloaded" : null);
-            });
-        });
-    }
-
-    private void addMine(String said, String theirWords, String theirs, boolean ok) {
-        Caption c = new Caption(NEXT_ID.getAndIncrement());
-        c.mine = true;
-        c.original = said;
-        c.language = theirs;
-        c.english = theirWords;
-        c.state = ok && !theirWords.isEmpty() ? Caption.DONE : Caption.MISSED;
-        addCaption(c);
-        if (c.state == Caption.DONE) {
-            outText = theirWords;
-            outLanguage = theirs;
-            sayOut(theirWords, theirs);
-        }
-    }
-
-    private void talkDone(String problem) {
-        talkState = TALK_IDLE;
-        utterance = null;
-        if (problem != null) setStatus(problem, true);
-        else if (listening) setStatus(offlineEngine ? "✈ Listening offline" : "Listening", false);
-        notifyWatcher();
-    }
-
-    /**
-     * Says his words out loud in their language on the phone's own speaker, so the room hears it
-     * even when his earbuds are in. Listening pauses meanwhile so Murmur doesn't hear itself.
-     */
-    private void sayOut(String text, String language) {
-        if (!ttsReady || tts == null) return;
-        Locale loc = Translate.locale(language);
-        if (tts.isLanguageAvailable(loc) < TextToSpeech.LANG_AVAILABLE) {
-            setStatus("This phone has no " + language + " voice. Show them the screen instead", true);
-            return;
-        }
-        tts.setLanguage(loc);
-        playingOut = true;
-        if (offline != null) offline.pause();
-        String id = "out-" + SystemClock.elapsedRealtime();
-        if (!headphones()) {
-            if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) outDone();
-            return;
-        }
-        // Earbuds in: make the voice as a sound clip and play it on the speaker. The clip is the
-        // phone's own voice saying his words (not a recording) and is deleted as soon as it plays.
-        File clip = new File(getCacheDir(), "talk-back.wav");
-        Bundle none = new Bundle();
-        if (tts.synthesizeToFile(text, none, clip, "clip-" + id) != TextToSpeech.SUCCESS) outDone();
-    }
-
-    private void playOnSpeaker(File clip) {
-        MediaPlayer mp = new MediaPlayer();
-        try {
-            mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-            mp.setDataSource(clip.getPath());
-            if (Build.VERSION.SDK_INT >= 28) {
-                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-                if (am != null) {
-                    for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-                        if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                            mp.setPreferredDevice(d);
-                            break;
-                        }
-                    }
-                }
-            }
-            mp.setOnCompletionListener(p -> {
-                p.release();
-                //noinspection ResultOfMethodCallIgnored
-                clip.delete();
-                outDone();
-            });
-            mp.setOnErrorListener((p, what, extra) -> {
-                p.release();
-                //noinspection ResultOfMethodCallIgnored
-                clip.delete();
-                outDone();
-                return true;
-            });
-            mp.prepare();
-            mp.start();
-        } catch (IOException | RuntimeException e) {
-            mp.release();
-            //noinspection ResultOfMethodCallIgnored
-            clip.delete();
-            outDone();
-        }
-    }
-
-    private void outDone() {
-        ui.postDelayed(() -> {
-            playingOut = false;
-            if (offline != null && talkState == TALK_IDLE) offline.resume();
-        }, 250);
-    }
-
-    // ---- name alerts ---------------------------------------------------------------------
-
-    private static final String ALERT_CHANNEL = "listen_alerts";
-    private static final int ALERT_ID = 4208;
-
-    /** Buzzes the phone and his Galaxy Watch when someone says his name or one of his words. */
-    private void checkAlert(Caption cap) {
-        if (cap.mine || !Prefs.flag(this, Prefs.LISTEN_ALERTS_ON, true)) return;
-        List<String> words = ListenAudio.alertWords(Prefs.get(this, Prefs.LISTEN_ALERTS, Prefs.DEF_LISTEN_ALERTS));
-        String hit = ListenAudio.alertIn(cap.original + "\n" + cap.english, words);
-        if (hit == null) return;
-        long now = SystemClock.elapsedRealtime();
-        Long last = lastAlert.get(hit.toLowerCase(Locale.ROOT));
-        if (last != null && now - last < 15000) return;
-        lastAlert.put(hit.toLowerCase(Locale.ROOT), now);
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            long[] buzz = {0, 300, 150, 300};
-            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(ALERT_CHANNEL) == null) {
-                NotificationChannel ch = new NotificationChannel(ALERT_CHANNEL, "Listen mode name alerts",
-                        NotificationManager.IMPORTANCE_HIGH);
-                ch.setDescription("Buzzes when someone in the room says your name or a word you chose");
-                ch.enableVibration(true);
-                ch.setVibrationPattern(buzz);
-                nm.createNotificationChannel(ch);
-            }
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-            PendingIntent open = PendingIntent.getActivity(this, 3,
-                    new Intent(this, ListenActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), flags);
-            String line = cap.english.isEmpty() ? cap.original : cap.english;
-            Notification.Builder b = Build.VERSION.SDK_INT >= 26
-                    ? new Notification.Builder(this, ALERT_CHANNEL) : new Notification.Builder(this);
-            b.setSmallIcon(R.drawable.ic_mic)
-                    .setContentTitle("🔔 Someone said \u201c" + hit + "\u201d")
-                    .setContentText(line)
-                    .setStyle(new Notification.BigTextStyle().bigText(line))
-                    .setContentIntent(open)
-                    .setAutoCancel(true)
-                    .setCategory(Notification.CATEGORY_MESSAGE)
-                    .setColor(0xFFE046D6)
-                    .setVisibility(Notification.VISIBILITY_PRIVATE);
-            if (Build.VERSION.SDK_INT < 26) {
-                b.setPriority(Notification.PRIORITY_HIGH);
-                b.setVibrate(buzz);
-            }
-            nm.notify(ALERT_ID, b.build());
-        } catch (RuntimeException ignored) {
-            // alerts are a convenience
-        }
-        setStatus("🔔 Someone said \u201c" + hit + "\u201d", false);
-    }
-
     // ---- reading aloud ----------------------------------------------------------------
 
     private void startTts() {
@@ -1173,30 +608,11 @@ public class ListenService extends Service {
             tts.setSpeechRate(1.08f);
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) {}
-                @Override public void onDone(String id) { done(id, true); }
-                @Override public void onError(String id) { done(id, false); }
-                @Override public void onStop(String id, boolean interrupted) { done(id, false); }
-                private void done(String id, boolean ok) {
-                    if (id != null && id.startsWith("clip-")) {
-                        File clip = new File(getCacheDir(), "talk-back.wav");
-                        if (ok) ui.post(() -> playOnSpeaker(clip));
-                        else {
-                            //noinspection ResultOfMethodCallIgnored
-                            clip.delete();
-                            outDone();
-                        }
-                        return;
-                    }
-                    if (id != null && id.startsWith("out-")) {
-                        outDone();
-                        return;
-                    }
-                    if (speaking.decrementAndGet() <= 0) {
-                        speaking.set(0);
-                        ui.post(() -> {
-                            if (offline != null && !playingOut && talkState == TALK_IDLE) offline.resume();
-                        });
-                    }
+                @Override public void onDone(String id) { done(); }
+                @Override public void onError(String id) { done(); }
+                @Override public void onStop(String id, boolean interrupted) { done(); }
+                private void done() {
+                    if (speaking.decrementAndGet() < 0) speaking.set(0);
                 }
             });
         });
@@ -1210,8 +626,6 @@ public class ListenService extends Service {
         int mode = speaking.get() >= 2 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
         if (mode == TextToSpeech.QUEUE_FLUSH) speaking.set(0);
         speaking.incrementAndGet();
-        // Offline, the phone's recognizer would hear the speaker too: it pauses while reading aloud.
-        if (offline != null && !headphones()) offline.pause();
         if (tts.speak(text.replace("– ", ""), mode, null, "listen-" + SystemClock.elapsedRealtime())
                 != TextToSpeech.SUCCESS) {
             speaking.decrementAndGet();
@@ -1237,17 +651,24 @@ public class ListenService extends Service {
     void stopListening(String why) {
         boolean was = listening;
         listening = false;
-        cancelTalk();
-        stopCapture(was);
-        stopOffline();
-        unwatchSignal();
-        playingOut = false;
+        capturing = false;
+        Thread t = capture;
+        capture = null;
+        if (t != null) {
+            try {
+                t.join(600);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        ListenAudio.Segmenter s = segmenter;
+        if (s != null && was) s.flush();
+        segmenter = null;
+        releaseRecorder();
         if (hearer != null) hearer.shutdown();
         if (translator != null) translator.shutdown();
-        if (talker != null) talker.shutdown();
         hearer = null;
         translator = null;
-        talker = null;
         if (why != null) fail(why);
         else setStatus("", false);
         if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);

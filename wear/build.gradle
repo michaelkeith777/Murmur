@@ -10,8 +10,8 @@ android {
         applicationId 'com.zelvari.murmur.wear'
         minSdk 30
         targetSdk 34
-        versionCode 33
-        versionName '2.4'
+        versionCode 34
+        versionName '2.3.1'
     }
 
     // The keyboard, AI client and settings keys are shared by the phone and watch apps.

@@ -38,38 +38,6 @@ public class ListenTest {
         return segs;
     }
     static double sec(short[] s) { return s.length / 16000.0; }
-    /** A voice at pitch f0: harmonics that fall off, a little wobble, syllable rhythm. */
-    static short[] voice(double secs, double f0, double rms) {
-        int n = (int) (secs * 16000);
-        short[] out = new short[n];
-        double ph = 0;
-        for (int i = 0; i < n; i++) {
-            double t = i / 16000.0;
-            double f = f0 * (1 + 0.02 * Math.sin(2 * Math.PI * 3 * t));
-            ph += 2 * Math.PI * f / 16000.0;
-            double v = 0;
-            for (int h = 1; h <= 8; h++) v += Math.sin(h * ph) / h;
-            double env = 0.5 + 0.5 * Math.abs(Math.sin(2 * Math.PI * 2.2 * t));
-            out[i] = (short) Math.max(-32768, Math.min(32767, v * env * rms + rnd.nextGaussian() * 80));
-        }
-        return out;
-    }
-    static short[] hum(double secs) {
-        short[] out = new short[(int) (secs * 16000)];
-        for (int i = 0; i < out.length; i++) out[i] = (short) (rnd.nextGaussian() * 60);
-        return out;
-    }
-    /** Feeds audio to a talk-back turn until it ends; returns the samples fed. */
-    static int feedUtterance(ListenAudio.Utterance u, List<Short> audio) {
-        short[] buf = new short[1600];
-        int k = 0, fed = 0;
-        for (short v : audio) {
-            buf[k++] = v;
-            if (k == buf.length) { fed += k; if (u.feed(buf, k)) return fed; k = 0; }
-        }
-        if (k > 0) { fed += k; u.feed(buf, k); }
-        return fed;
-    }
 
     public static void main(String[] a) throws Exception {
         // 1. Ordinary room: two sentences with a pause, then a long talker, then quiet.
@@ -206,15 +174,6 @@ public class ListenTest {
         check("translation", en.equals("Where is the bathroom?"));
         check("context sent as earlier, target named", chatReq[0].contains("<earlier>") && chatReq[0].contains("Target language: English") && chatReq[0].contains("reasoning_effort"));
         check("<none> becomes empty", AiClient.listen(base, "k", "m", "mmm", "", "English", "").isEmpty());
-        // 2.4: explain, ask the room, recap go to the AI with the right pieces.
-        AiClient.explain(base, "k", "m", "Me estás tomando el pelo", "You're pulling my hair", "Spanish", "Hola.", "English");
-        check("explain sends line, translation, context, his language", chatReq[0].contains("tomando el pelo")
-                && chatReq[0].contains("<translation>") && chatReq[0].contains("<earlier>") && chatReq[0].contains("explanation in English"));
-        AiClient.ask(base, "k", "m", "[2:14] Voice A: We meet at 6", "What time?", "English");
-        check("ask sends transcript and question", chatReq[0].contains("We meet at 6") && chatReq[0].contains("<question>What time?")
-                && chatReq[0].contains("Answer only from the transcript"));
-        AiClient.recap(base, "k", "m", "[2:14] You: Sounds good", "English");
-        check("recap asks for summary and action items", chatReq[0].contains("Action items") && chatReq[0].contains("Sounds good"));
         srv.stop(0);
 
         // 12. Transcript text for Save.
@@ -223,62 +182,6 @@ public class ListenTest {
         ListenService.Caption c3 = new ListenService.Caption(3); c3.state = ListenService.Caption.MISSED; c3.original = "Bonjour"; c3.language = "French";
         String tr = ListenActivity.transcript(Arrays.asList(c1, c2, c3), "English");
         check("transcript has both, skips empty miss", tr.contains("Hi\n   Said: Hola") && tr.contains("Bonjour   (not translated)") && tr.split("\\[").length == 3);
-
-        // 13. Who's talking: voices at different pitches get their own colour, the same voice keeps it.
-        double[] pitches = {110, 210, 300};
-        ListenAudio.Speakers spk = new ListenAudio.Speakers();
-        int[] ids = new int[3];
-        for (int i = 0; i < 3; i++) {
-            ListenAudio.Voice v = ListenAudio.voiceOf(voice(2.0, pitches[i], 2500));
-            System.out.println("voice " + pitches[i] + " Hz read as " + Math.round(v.pitch) + " Hz");
-            check("pitch " + pitches[i] + " read within 8%", Math.abs(v.pitch - pitches[i]) / pitches[i] < 0.08);
-            ids[i] = spk.assign(v);
-        }
-        check("three voices, three speakers", ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
-        check("same low voice again, same speaker", spk.assign(ListenAudio.voiceOf(voice(1.5, 114, 1800))) == ids[0]);
-        check("same high voice again, same speaker", spk.assign(ListenAudio.voiceOf(voice(1.5, 292, 3000))) == ids[2]);
-        check("hum alone, no speaker", spk.assign(ListenAudio.voiceOf(hum(1.0))) == -1);
-        check("voice labels", ListenAudio.voiceLabel(0).equals("Voice A") && ListenAudio.voiceLabel(2).equals("Voice C") && ListenAudio.voiceLabel(-1).isEmpty());
-
-        // 14. Name alerts: whole words, any case or accent, never inside another word.
-        List<String> words = ListenAudio.alertWords("Michael, Mike;  José ,x");
-        check("alert words parsed", words.equals(Arrays.asList("Michael", "Mike", "José")));
-        check("name in a sentence", "Michael".equals(ListenAudio.alertIn("¿Dónde está michael?", words)));
-        check("accent-free match", "José".equals(ListenAudio.alertIn("jose said hi", words)));
-        check("not inside a word", ListenAudio.alertIn("Michaelson and mikes", words) == null);
-        check("other script ok", ListenAudio.alertIn("マイク Mike!", words) != null);
-
-        // 15. Talk back: his turn ends after a pause, not at a short breath; 20 s cap; silence gives nothing.
-        ListenAudio.Utterance u = new ListenAudio.Utterance();
-        List<Short> turn = new ArrayList<>();
-        noise(turn, 0.4, 120); speech(turn, 1.5, 2500, 120); noise(turn, 0.5, 120); speech(turn, 1.0, 2500, 120); noise(turn, 3, 120);
-        int fedTurn = feedUtterance(u, turn);
-        double endAt = fedTurn / 16000.0;
-        check("short breath doesn't end his turn", endAt > 3.4);
-        check("turn ends about 1.2 s after he stops", endAt < 3.4 + 1.5);
-        check("his words kept from the start", u.pcm().length / 16000.0 > 3.0);
-        ListenAudio.Utterance quiet = new ListenAudio.Utterance();
-        List<Short> nothing = new ArrayList<>(); noise(nothing, 10, 120);
-        feedUtterance(quiet, nothing);
-        check("nothing said: gives up, sends nothing", quiet.done() && !quiet.heardSpeech() && quiet.pcm().length == 0);
-        ListenAudio.Utterance tapped = new ListenAudio.Utterance();
-        List<Short> some = new ArrayList<>(); speech(some, 1.0, 2500, 100);
-        feedUtterance(tapped, some); tapped.finish();
-        check("Done tap ends the turn", tapped.done() && tapped.pcm().length > 8000);
-        check("their language: picked first", ListenAudio.theirLanguage("French", Arrays.asList("Spanish"), "English", "Spanish").equals("French"));
-        check("their language: last heard, not mine", ListenAudio.theirLanguage("", Arrays.asList("English", "Italian", "Spanish"), "English", "Spanish").equals("Italian"));
-        check("their language: fallback", ListenAudio.theirLanguage("", Arrays.asList("English"), "English", "Spanish").equals("Spanish"));
-
-        // 16. What Ask and Recap read: times, voices, his own lines, only finished ones.
-        ListenService.voicesSeen = 2;
-        ListenService.Caption v1 = new ListenService.Caption(10); v1.state = ListenService.Caption.DONE; v1.english = "We meet at 6"; v1.speaker = 0;
-        ListenService.Caption v2 = new ListenService.Caption(11); v2.state = ListenService.Caption.DONE; v2.mine = true; v2.original = "Sounds good"; v2.english = "Me parece bien";
-        ListenService.Caption v3 = new ListenService.Caption(12); v3.state = ListenService.Caption.TRANSLATING; v3.original = "y luego";
-        String ai = ListenActivity.forAi(Arrays.asList(v1, v2, v3));
-        check("AI transcript", ai.contains("Voice A: We meet at 6") && ai.contains("You: Sounds good") && !ai.contains("y luego"));
-        String saved = ListenActivity.transcript(Arrays.asList(v1, v2), "English");
-        check("saved transcript has voices and your lines", saved.contains("Voice A") && saved.contains("You (said in") && saved.contains("Me parece bien"));
-        check("cover text sizes shrink with length", FaceOff.bigText(10) > FaceOff.bigText(100) && FaceOff.bigText(100) > FaceOff.bigText(400));
 
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);

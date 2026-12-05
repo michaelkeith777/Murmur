@@ -27,16 +27,9 @@ double-tap caps lock, auto-capitals, double-space for a period) with a big mic b
 the right. ⌨ goes back to your regular keyboard (long-press for the picker), ↶ undoes the
 last dictation.
 
-## What's new in 2.4 (Listen mode)
-- **Talk back** (🗣): tap, say it in your language, and Murmur says it out loud in theirs on the phone's speaker (even with earbuds in) and adds it to the captions. A pause or Done ends your turn.
-- **Fold face-off** (⇆ Show them): with the Fold open, the outside screen shows your words in their language while you read theirs inside. Where the outside screen isn't offered (folded, or the phone doesn't allow it), a big card you can flip toward them.
-- **Who's talking**: each voice gets its own colour and label (Voice A, B…), worked out from pitch. A best guess, best with clearly different voices.
-- **Name alerts** (🔔): your phone and Galaxy Watch buzz when someone says your name or a word you choose, in any language.
-- **Explain that**: tap a line for slang, idioms, tone and the joke.
-- **Ask** (❓): ask about the conversation ("what time did they say?"), answered only from what was said.
-- **Recap** (📝): a short summary and the action items.
-- **Offline mode** (✈): with no signal, Murmur uses the phone's own speech recognition and Google's on-device translator. Download the packs once while online; with them, it also switches to offline by itself when the signal drops and back when it returns. Whisper itself can't run on the phone (its models are hundreds of MB), so offline is a little less accurate.
-- Still no audio recorded or saved; text is kept only when you tap Save.
+## What's new in 2.3.1
+- Back to plain Listen mode: the 2.4 extras (talk back, cover screen, voice colours, name alerts, explain, ask, recap, offline) are removed, along with the libraries they added, so the app is small and fast again.
+- Read aloud can now find the phone's voice engine on Android 11 and later.
 
 ## What's new in 2.3
 - **Listen mode** (👂): tap one button and Murmur hears the room through the phone's microphone and shows what people say in your language as big live captions, a sentence or so at a time. AI speech-to-text (Whisper large v3 on Groq) detects the language, or pick it for better accuracy; the AI then translates with the last few lines as context.

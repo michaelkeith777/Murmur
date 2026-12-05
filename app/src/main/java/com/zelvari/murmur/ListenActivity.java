@@ -25,8 +25,6 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.view.inputmethod.EditorInfo;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -43,32 +41,23 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.Executors;
 
 /**
  * Listen mode's screen: one big button to start and stop, the holographic core while it hears
  * the room, and what people say in his language as large captions, newest at the bottom.
  * Folding or unfolding the phone redraws the layout without stopping anything.
  */
-public class ListenActivity extends Activity implements ListenService.Watcher, FaceOff.Changed {
+public class ListenActivity extends Activity implements ListenService.Watcher {
     private static final int REQ_MIC = 31;
     private static final int BG = 0xFF060A16, CARD = 0xFF0E1428, LINE = 0xFF1E2A47;
     private static final int CYAN = 0xFF22D3EE, VIOLET = 0xFFA855F7, MAGENTA = 0xFFE046D6;
     private static final int TEXT = 0xFFF1F5FF, DIM = 0xFF8C9AC0;
-    /** A colour for each voice: Voice A, B, C… His own words are violet. */
-    static final int[] VOICE_COLORS = {0xFF22D3EE, 0xFFFBBF24, 0xFF34D399, 0xFFF472B6, 0xFF60A5FA, 0xFFFB923C};
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Map<Integer, View> rows = new HashMap<>();
     private LinearLayout list;
     private ScrollView scroll;
-    private TextView empty, status, go, talk, speakBtn, fromChip, latestPill, offlineBtn, alertBtn, faceBtn;
-    private FaceOff faceOff;
-    /** The big "show them" card on this screen, when the cover screen can't be used. */
-    private FrameLayout showThem;
-    private TextView showWords, showLabel;
-    private boolean showing, flipped;
-    private FrameLayout rootView;
+    private TextView empty, status, go, speakBtn, fromChip, latestPill;
     private HoloCoreView core;
     private boolean wantStartAfterPermission;
     private int lastDone = -1;
@@ -81,7 +70,6 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
             getWindow().setStatusBarColor(BG);
             getWindow().setNavigationBarColor(BG);
         }
-        faceOff = new FaceOff(this, this);
         buildUi();
     }
 
@@ -96,7 +84,6 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
     protected void onResume() {
         super.onResume();
         ListenService.watch(this);
-        faceOff.watch();
         refresh();
         ui.post(tick);
     }
@@ -105,19 +92,7 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
     protected void onPause() {
         super.onPause();
         ListenService.watch(null);
-        faceOff.unwatch();
         ui.removeCallbacks(tick);
-    }
-
-    @Override
-    protected void onDestroy() {
-        if (isFinishing()) faceOff.stop();
-        super.onDestroy();
-    }
-
-    @Override
-    public void onFaceOffChanged() {
-        runOnUiThread(this::refresh);
     }
 
     @Override
@@ -161,22 +136,8 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
             if (ListenService.listening) ListenService.stop(this);
             else startListening();
         });
-        talk = text(small ? 17 : 19, Color.WHITE, true);
-        talk.setGravity(Gravity.CENTER);
-        talk.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            ListenService.talkBack();
-            refresh();
-        });
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        buttons.addView(go, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.25f);
-        tlp.setMargins(dp(8), 0, 0, 0);
-        buttons.addView(talk, tlp);
 
         View tools = toolRow(small);
-        View tools2 = toolRow2(small);
         TextView notice = text(11.5f, 0xFF7C89AD, false);
         notice.setText("🔒 Audio is never recorded or saved. Text stays only on this screen unless you tap Save.");
         notice.setGravity(Gravity.CENTER);
@@ -193,9 +154,8 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
             left.addView(top);
             left.addView(core, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
             left.addView(status);
-            left.addView(buttons, buttonParams(64));
+            left.addView(go, buttonParams(64));
             left.addView(tools);
-            left.addView(tools2);
             left.addView(notice);
             row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.42f));
             LinearLayout right = new LinearLayout(this);
@@ -216,14 +176,10 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
             col.addView(captions, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
             col.addView(notice);
             col.addView(tools);
-            col.addView(tools2);
-            col.addView(buttons, buttonParams(small ? 58 : 64));
+            col.addView(go, buttonParams(small ? 58 : 64));
             root.addView(col);
         }
-        rootView = root;
-        showThem = null;
         setContentView(root);
-        if (showing) openShowThem();
         lastDone = -1;
         shownStatus = null;
         refresh();
@@ -278,19 +234,6 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
         return row;
     }
 
-    private View toolRow2(boolean small) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER);
-        row.setPadding(0, dp(4), 0, dp(2));
-        tool(row, small ? "❓" : "❓ Ask", v -> askTheRoom(), 1f);
-        tool(row, small ? "📝" : "📝 Recap", v -> recap(), 1.1f);
-        alertBtn = tool(row, "🔔", v -> alertSettings(), 0.8f);
-        offlineBtn = tool(row, small ? "✈" : "✈ Offline", v -> offlineSettings(), small ? 0.8f : 1.1f);
-        faceBtn = tool(row, small ? "⇆" : "⇆ Show them", v -> faceOffTapped(), small ? 0.8f : 1.4f);
-        return row;
-    }
-
     private TextView tool(LinearLayout row, String label, View.OnClickListener click, float weight) {
         TextView b = text(13.5f, TEXT, true);
         b.setText(label);
@@ -326,7 +269,7 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
         empty.setGravity(Gravity.CENTER);
         empty.setPadding(dp(24), dp(16), dp(24), dp(16));
         empty.setText("Tap Start. Murmur hears the room and shows what people say in "
-                + Translate.mine(this) + ", a sentence or so at a time.\n\nKeep the phone face up between the people talking. Tap any line to have it explained.");
+                + Translate.mine(this) + ", a sentence or so at a time.\n\nKeep the phone face up between the people talking.");
         box.addView(empty, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -348,25 +291,8 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
     private void refresh() {
         if (list == null) return;
         boolean live = ListenService.listening;
-        boolean narrow = getResources().getConfiguration().screenWidthDp < 400;
-        go.setText(live ? (narrow ? "■  Stop" : "■   Stop") : "▶   Start listening");
+        go.setText(live ? "■   Stop listening" : "▶   Start listening");
         go.setBackground(live ? gradient(0xFFDC2626, 0xFFE046D6, 22) : gradient(CYAN, VIOLET, 22));
-        talk.setVisibility(live ? View.VISIBLE : View.GONE);
-        int ts = ListenService.talkState;
-        String theirs = ListenService.answerLanguage(this);
-        if (ts == ListenService.TALK_HEARING) {
-            talk.setText("✓  Done talking");
-            talk.setBackground(gradient(0xFF7C3AED, 0xFFE046D6, 22));
-        } else if (ts == ListenService.TALK_SENDING) {
-            talk.setText("…  Translating");
-            talk.setBackground(stroke(CARD, VIOLET, 22));
-        } else {
-            talk.setText(narrow ? "🗣 Talk back" : "🗣  Talk back in " + theirs);
-            talk.setBackground(stroke(0x337C3AED, VIOLET, 22));
-        }
-        talk.setSingleLine(true);
-        talk.setEllipsize(TextUtils.TruncateAt.END);
-        talk.setPadding(dp(8), 0, dp(8), 0);
         if (live) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -375,15 +301,6 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
         boolean speak = Prefs.flag(this, Prefs.LISTEN_SPEAK, false);
         speakBtn.setText(speak ? "🔊 Read aloud" : "🔇 Read aloud");
         speakBtn.setBackground(speak ? stroke(0x3322D3EE, CYAN, 14) : stroke(CARD, LINE, 14));
-        boolean alerts = Prefs.flag(this, Prefs.LISTEN_ALERTS_ON, true);
-        alertBtn.setText(alerts ? "🔔" : "🔕");
-        alertBtn.setBackground(alerts ? stroke(0x33E046D6, MAGENTA, 14) : stroke(CARD, LINE, 14));
-        boolean off = Prefs.flag(this, Prefs.LISTEN_OFFLINE, false) || ListenService.offlineEngine;
-        offlineBtn.setBackground(off ? stroke(0x3360A5FA, 0xFF60A5FA, 14) : stroke(CARD, LINE, 14));
-        boolean face = faceOff.onCoverScreen() || showing;
-        faceBtn.setBackground(face ? stroke(0x33A855F7, VIOLET, 14) : stroke(CARD, LINE, 14));
-        faceOff.show(ListenService.outText, ListenService.outLanguage);
-        paintShowThem();
 
         paintCaptions();
         paintStatus();
@@ -399,7 +316,7 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
         int newestDone = -1;
         for (ListenService.Caption cap : caps) {
             keep.add(cap.id);
-            if (cap.state == ListenService.Caption.DONE && !cap.mine) newestDone = cap.id;
+            if (cap.state == ListenService.Caption.DONE) newestDone = cap.id;
         }
         // Drop rows whose captions are gone.
         for (java.util.Iterator<Map.Entry<Integer, View>> it = rows.entrySet().iterator(); it.hasNext(); ) {
@@ -431,101 +348,56 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
 
     private View makeRow(ListenService.Caption cap) {
         LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(dp(2), dp(8), dp(2), dp(10));
-        View bar = new View(this);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(4), ViewGroup.LayoutParams.MATCH_PARENT);
-        blp.setMargins(0, dp(2), dp(10), dp(2));
-        row.addView(bar, blp);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        TextView who = text(12.5f, DIM, true);
-        who.setLetterSpacing(0.03f);
         TextView main = text(size(), TEXT, true);
         main.setTextIsSelectable(false);
         main.setLineSpacing(0, 1.12f);
         TextView meta = text(13, DIM, false);
         meta.setPadding(0, dp(3), 0, 0);
-        body.addView(who);
-        body.addView(main);
-        body.addView(meta);
-        row.addView(body, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        row.setTag(new View[]{main, meta, who, bar});
+        row.addView(main);
+        row.addView(meta);
+        row.setTag(new TextView[]{main, meta});
         row.setOnClickListener(v -> {
-            if (cap.state == ListenService.Caption.MISSED && !cap.original.isEmpty() && !cap.mine) {
+            if (cap.state == ListenService.Caption.MISSED && !cap.original.isEmpty()) {
                 ListenService.retry(this, cap);
-            } else if (cap.state == ListenService.Caption.DONE && !cap.mine) {
-                explain(cap);
             }
         });
         return row;
     }
 
     private void fillRow(View row, ListenService.Caption cap, boolean newest) {
-        View[] t = (View[]) row.getTag();
-        TextView main = (TextView) t[0], meta = (TextView) t[1], who = (TextView) t[2];
-        View bar = t[3];
+        TextView[] t = (TextView[]) row.getTag();
+        TextView main = t[0], meta = t[1];
         main.setTextSize(TypedValue.COMPLEX_UNIT_SP, size());
         String tag = cap.language.isEmpty() ? "" : ListenAudio.languageTag(cap.language, Translate.LANGUAGES);
-        int color = cap.mine ? VIOLET : cap.speaker >= 0 ? VOICE_COLORS[cap.speaker % VOICE_COLORS.length] : 0xFF334165;
-        boolean showVoices = ListenService.voicesSeen >= 2;
-        bar.setBackground(fill(cap.mine || (showVoices && cap.speaker >= 0) ? color : 0xFF1E2A47, 2));
-        if (cap.mine) {
-            who.setText("YOU  →  " + cap.language.toUpperCase(Locale.ROOT));
-            who.setTextColor(VIOLET);
-        } else if (showVoices && cap.speaker >= 0) {
-            who.setText(ListenAudio.voiceLabel(cap.speaker).toUpperCase(Locale.ROOT));
-            who.setTextColor(color);
-        } else {
-            who.setText("");
-        }
-        who.setVisibility(who.getText().length() == 0 ? View.GONE : View.VISIBLE);
-
-        if (cap.mine) {
-            // His own words: what he said, and what the room heard.
-            if (cap.state == ListenService.Caption.DONE) {
-                main.setText(cap.english);
-                main.setTextColor(0xFFE9D5FF);
-                meta.setText(time(cap.at) + "  ·  You said: " + cap.original);
-            } else {
+        switch (cap.state) {
+            case ListenService.Caption.HEARING:
+                main.setText("• • •");
+                main.setTextColor(CYAN);
+                meta.setText("Hearing…");
+                break;
+            case ListenService.Caption.TRANSLATING:
                 main.setText(cap.original);
-                main.setTextColor(0xFFFBBF24);
-                meta.setText(time(cap.at) + "  ·  ⚠ Couldn't translate this one");
-            }
-        } else {
-            switch (cap.state) {
-                case ListenService.Caption.HEARING:
-                    if (cap.original.isEmpty()) {
-                        main.setText("• • •");
-                        main.setTextColor(CYAN);
-                    } else {
-                        main.setText(cap.original);
-                        main.setTextColor(0xFF6E7BA3);
-                    }
-                    meta.setText("Hearing…");
-                    break;
-                case ListenService.Caption.TRANSLATING:
+                main.setTextColor(0xFF6E7BA3);
+                meta.setText(tag + "  ·  Translating…");
+                break;
+            case ListenService.Caption.MISSED:
+                if (cap.original.isEmpty()) {
+                    main.setText("⚠ Missed a part (no connection)");
+                    meta.setText("");
+                } else {
                     main.setText(cap.original);
-                    main.setTextColor(0xFF6E7BA3);
-                    meta.setText(tag + "  ·  Translating…");
-                    break;
-                case ListenService.Caption.MISSED:
-                    if (cap.original.isEmpty()) {
-                        main.setText("⚠ Missed a part (no connection)");
-                        meta.setText("");
-                    } else {
-                        main.setText(cap.original);
-                        meta.setText(tag + "  ·  ⚠ Couldn't translate. Tap to try again");
-                    }
-                    main.setTextColor(0xFFFBBF24);
-                    break;
-                default:
-                    main.setText(cap.english);
-                    main.setTextColor(newest ? TEXT : 0xFFC3CCE6);
-                    boolean same = cap.language.equalsIgnoreCase(Translate.mine(this));
-                    meta.setText(same ? tag + "  ·  " + time(cap.at) : tag + "  ·  " + time(cap.at) + "  ·  " + cap.original);
-                    break;
-            }
+                    meta.setText(tag + "  ·  ⚠ Couldn't translate. Tap to try again");
+                }
+                main.setTextColor(0xFFFBBF24);
+                break;
+            default:
+                main.setText(cap.english);
+                main.setTextColor(newest ? TEXT : 0xFFC3CCE6);
+                boolean same = cap.language.equalsIgnoreCase(Translate.mine(this));
+                meta.setText(same ? tag + "  ·  " + time(cap.at) : tag + "  ·  " + time(cap.at) + "  ·  " + cap.original);
+                break;
         }
         meta.setVisibility(meta.getText().length() == 0 ? View.GONE : View.VISIBLE);
         meta.setMaxLines(newest ? 4 : 2);
@@ -548,14 +420,9 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
         if (status == null) return;
         String s = ListenService.status;
         boolean problem = ListenService.statusIsProblem;
-        if (ListenService.listening && ListenService.talkState == ListenService.TALK_HEARING) {
-            s = "🗣 Go ahead, say it in " + Translate.mine(this) + ". It's said out loud in "
-                    + ListenService.answerLanguage(this) + ". Tap Done when you finish.";
-            problem = false;
-        } else if (ListenService.listening && !problem) {
+        if (ListenService.listening && !problem) {
             if (ListenService.hearingSomeone()) s = "Hearing someone…";
             else if (s.isEmpty() || s.equals("Listening")) s = "Listening · audio isn't recorded";
-            if (faceOff.onCoverScreen()) s += "\n⇆ Your words show on the outside screen";
             if (Prefs.flag(this, Prefs.LISTEN_SPEAK, false) && !ListenService.earbuds(this)) {
                 s += "\nReading aloud on the speaker pauses listening. Earbuds let it do both.";
             }
@@ -683,343 +550,6 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
                 .show();
     }
 
-    // ---- explain, ask, recap ------------------------------------------------------------
-
-    /** Runs an AI request off the main thread, showing a small waiting dialog, then the answer. */
-    private interface AiJob {
-        String run(String base, String key, String model) throws java.io.IOException;
-    }
-
-    private void aiDialog(String title, String waiting, AiJob job) {
-        String key = Prefs.get(this, Prefs.API_KEY, "");
-        if (key.isEmpty()) {
-            new AlertDialog.Builder(this).setTitle(title).setMessage("Add your API key in Murmur's settings first.")
-                    .setPositiveButton("OK", null).show();
-            return;
-        }
-        String b = Prefs.get(this, Prefs.BASE_URL, Prefs.DEF_BASE_URL);
-        String base = b.endsWith("/") ? b.substring(0, b.length() - 1) : b;
-        String model = Prefs.get(this, Prefs.LLM_MODEL, Prefs.DEF_LLM_MODEL);
-        TextView body = text(17, TEXT, false);
-        body.setPadding(dp(22), dp(14), dp(22), dp(6));
-        body.setLineSpacing(0, 1.15f);
-        body.setTextIsSelectable(true);
-        body.setText(waiting);
-        ScrollView sv = new ScrollView(this);
-        sv.addView(body);
-        AlertDialog d = new AlertDialog.Builder(this).setTitle(title).setView(sv)
-                .setPositiveButton("Done", null).show();
-        Executors.newSingleThreadExecutor().execute(() -> {
-            String out;
-            try {
-                out = job.run(base, key, model);
-                if (out == null || out.trim().isEmpty()) out = "Nothing to say about that one.";
-            } catch (java.io.IOException e) {
-                out = "Couldn't reach the AI. " + (e.getMessage() == null ? "Check your connection." : e.getMessage());
-            }
-            final String answer = out.trim();
-            ui.post(() -> {
-                if (d.isShowing()) body.setText(answer);
-            });
-        });
-    }
-
-    /** Taps on a line: what it really means (slang, idioms, tone, the joke). */
-    private void explain(ListenService.Caption cap) {
-        List<ListenService.Caption> caps = snapshot();
-        StringBuilder earlier = new StringBuilder();
-        int at = caps.indexOf(cap);
-        for (int i = Math.max(0, at - 4); i < at; i++) {
-            ListenService.Caption c = caps.get(i);
-            if (c.state == ListenService.Caption.DONE) earlier.append(c.mine ? c.english : c.original).append('\n');
-        }
-        String mine = Translate.mine(this);
-        String said = cap.original, english = cap.english, lang = cap.language;
-        aiDialog("Explain that", "“" + english + "”\n\nLooking into it…",
-                (base, key, model) -> "“" + english + "”\n\n"
-                        + AiClient.explain(base, key, model, said, english, lang, earlier.toString().trim(), mine));
-    }
-
-    /** Asks a question about what's been said ("what time did they say?"). */
-    private void askTheRoom() {
-        String transcript = forAi(snapshot());
-        if (transcript.isEmpty()) {
-            note("Start listening first. Ask works on what's been said.");
-            return;
-        }
-        EditText q = new EditText(this);
-        q.setHint("What time did they say we're meeting?");
-        q.setSingleLine(false);
-        q.setMaxLines(3);
-        q.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        FrameLayout box = new FrameLayout(this);
-        box.setPadding(dp(20), dp(8), dp(20), 0);
-        box.addView(q);
-        new AlertDialog.Builder(this)
-                .setTitle("Ask about the conversation")
-                .setMessage("Answered only from what's been said so far.")
-                .setView(box)
-                .setPositiveButton("Ask", (d, w) -> {
-                    String question = q.getText().toString().trim();
-                    if (question.isEmpty()) return;
-                    String mine = Translate.mine(this);
-                    aiDialog("❓ " + question, "Reading the conversation…",
-                            (base, key, model) -> AiClient.ask(base, key, model, transcript, question, mine));
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    /** One tap: what was talked about and what was agreed. */
-    private void recap() {
-        String transcript = forAi(snapshot());
-        if (transcript.isEmpty()) {
-            note("Nothing to sum up yet.");
-            return;
-        }
-        String mine = Translate.mine(this);
-        aiDialog("📝 Recap", "Summing it up…", (base, key, model) -> AiClient.recap(base, key, model, transcript, mine));
-    }
-
-    /** The conversation as the AI reads it: times, who spoke, and the translated words. Newest kept. */
-    static String forAi(List<ListenService.Caption> caps) {
-        StringBuilder b = new StringBuilder();
-        SimpleDateFormat f = new SimpleDateFormat("h:mm", Locale.US);
-        boolean voices = ListenService.voicesSeen >= 2;
-        for (ListenService.Caption c : caps) {
-            if (c.state != ListenService.Caption.DONE) continue;
-            b.append('[').append(f.format(new Date(c.at))).append("] ");
-            if (c.mine) b.append("You: ").append(c.original);
-            else {
-                if (voices && c.speaker >= 0) b.append(ListenAudio.voiceLabel(c.speaker)).append(": ");
-                b.append(c.english);
-            }
-            b.append('\n');
-        }
-        String t = b.toString().trim();
-        // Keep it to the latest ~12,000 characters (about the last hour of talk).
-        return t.length() > 12000 ? t.substring(t.length() - 12000) : t;
-    }
-
-    private List<ListenService.Caption> snapshot() {
-        synchronized (ListenService.CAPTIONS) {
-            return new ArrayList<>(ListenService.CAPTIONS);
-        }
-    }
-
-    private void note(String message) {
-        ListenService.status = message;
-        ListenService.statusIsProblem = false;
-        shownStatus = null;
-        paintStatus();
-    }
-
-    // ---- name alerts ----------------------------------------------------------------
-
-    private void alertSettings() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), 0);
-        EditText words = new EditText(this);
-        words.setText(Prefs.get(this, Prefs.LISTEN_ALERTS, Prefs.DEF_LISTEN_ALERTS));
-        words.setHint("Michael, Mike, meeting");
-        box.addView(words);
-        TextView how = text(13, 0xFF6B7280, false);
-        how.setText("Your phone and Galaxy Watch buzz when someone says one of these, in any language. "
-                + "For the watch, allow Murmur's notifications in the Galaxy Wearable app.");
-        how.setPadding(dp(4), dp(8), dp(4), 0);
-        box.addView(how);
-        boolean on = Prefs.flag(this, Prefs.LISTEN_ALERTS_ON, true);
-        new AlertDialog.Builder(this)
-                .setTitle("🔔 Buzz me when someone says…")
-                .setView(box)
-                .setPositiveButton(on ? "Save" : "Save and turn on", (d, w) -> {
-                    String v = words.getText().toString().trim();
-                    Prefs.sp(this).edit().putString(Prefs.LISTEN_ALERTS, v.isEmpty() ? Prefs.DEF_LISTEN_ALERTS : v)
-                            .putBoolean(Prefs.LISTEN_ALERTS_ON, true).apply();
-                    refresh();
-                })
-                .setNeutralButton(on ? "Turn off" : "Keep off", (d, w) -> {
-                    Prefs.sp(this).edit().putBoolean(Prefs.LISTEN_ALERTS_ON, false).apply();
-                    refresh();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    // ---- offline mode ------------------------------------------------------------------
-
-    private void offlineSettings() {
-        String from = Prefs.get(this, Prefs.LISTEN_FROM, "");
-        String mine = Translate.mine(this);
-        boolean on = Prefs.flag(this, Prefs.LISTEN_OFFLINE, false);
-        String ready = Prefs.get(this, Prefs.LISTEN_OFFLINE_READY, "");
-        if (from.isEmpty()) {
-            new AlertDialog.Builder(this)
-                    .setTitle("✈ Offline mode")
-                    .setMessage("Offline mode works with no signal, using this phone's own speech recognition and "
-                            + "translator. It needs to know the language first: pick what they're speaking.")
-                    .setPositiveButton("Pick language", (d, w) -> pickLanguage())
-                    .setNegativeButton("Cancel", null)
-                    .show();
-            return;
-        }
-        boolean packs = from.equals(ready);
-        String msg = "Uses this phone's own speech recognition and translator, so it works on a plane or with no "
-                + "signal. It's a bit less accurate than online, and Ask, Recap and Explain need signal.\n\n"
-                + (packs ? "✓ " + from + " ↔ " + mine + " packs are on this phone."
-                : "First, while you have signal, download the " + from + " ↔ " + mine + " packs (about 30–60 MB).")
-                + "\n\nWith the packs downloaded, Murmur also switches to offline by itself when the signal drops, "
-                + "and back when it returns.";
-        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("✈ Offline mode").setMessage(msg);
-        if (!packs) b.setPositiveButton("Download packs", (d, w) -> preparePacks(from, mine));
-        else b.setPositiveButton(on ? "Turn off" : "Use offline now", (d, w) -> {
-            ListenService.setOffline(this, !on);
-            refresh();
-        });
-        if (packs) b.setNeutralButton("Refresh packs", (d, w) -> preparePacks(from, mine));
-        b.setNegativeButton("Close", null).show();
-    }
-
-    private void preparePacks(String from, String mine) {
-        TextView body = text(16, TEXT, false);
-        body.setPadding(dp(22), dp(14), dp(22), dp(6));
-        AlertDialog d = new AlertDialog.Builder(this).setTitle("✈ Getting offline packs").setView(body)
-                .setPositiveButton("OK", null).show();
-        ListenOffline.prepare(this, from, mine, new ListenOffline.Prep() {
-            @Override public void onStep(String message) {
-                body.setText(message);
-            }
-
-            @Override public void onDone(boolean ok, String message) {
-                if (ok) Prefs.sp(ListenActivity.this).edit().putString(Prefs.LISTEN_OFFLINE_READY, from).apply();
-                body.setText(ok ? "✓ " + message + "\n\nTap ✈ Offline again to use it now, or keep listening "
-                        + "online and it takes over when the signal drops." : "⚠ " + message);
-                if (!d.isShowing()) note(ok ? "✈ Offline packs ready for " + from : message);
-                refresh();
-            }
-        });
-    }
-
-    // ---- face-off: his words for the other person ------------------------------------------
-
-    private void faceOffTapped() {
-        if (faceOff.onCoverScreen()) {
-            faceOff.stop();
-        } else if (showing) {
-            closeShowThem();
-        } else if (faceOff.coverScreenReady() && faceOff.start()) {
-            note("⇆ Your words show on the outside screen. Tap Talk back to speak.");
-        } else {
-            // Folded, or this phone doesn't offer the outside screen: a big card to show them instead.
-            showing = true;
-            openShowThem();
-        }
-        refresh();
-    }
-
-    private void openShowThem() {
-        if (rootView == null) return;
-        if (showThem != null) rootView.removeView(showThem);
-        showThem = new FrameLayout(this);
-        showThem.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFF0A1024, 0xFF060A16, 0xFF120826}));
-        showThem.setClickable(true);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.CENTER);
-        col.setPadding(dp(22), dp(22), dp(22), dp(22));
-        showLabel = text(15, CYAN, true);
-        showLabel.setGravity(Gravity.CENTER);
-        showWords = text(36, Color.WHITE, true);
-        showWords.setGravity(Gravity.CENTER);
-        showWords.setLineSpacing(0, 1.1f);
-        col.addView(showLabel);
-        col.addView(showWords);
-        showThem.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(dp(12), dp(12), dp(12), dp(16));
-        TextView flip = text(15, TEXT, true);
-        flip.setText("↻ Flip");
-        flip.setGravity(Gravity.CENTER);
-        flip.setBackground(stroke(CARD, LINE, 18));
-        flip.setOnClickListener(v -> {
-            flipped = !flipped;
-            paintShowThem();
-        });
-        TextView speakNow = text(15, Color.WHITE, true);
-        speakNow.setText("🗣 Talk back");
-        speakNow.setGravity(Gravity.CENTER);
-        speakNow.setBackground(gradient(0xFF7C3AED, 0xFFE046D6, 18));
-        speakNow.setOnClickListener(v -> {
-            if (!ListenService.listening) {
-                note("Tap Start first, then Talk back.");
-                closeShowThem();
-                return;
-            }
-            ListenService.talkBack();
-            refresh();
-        });
-        TextView close = text(15, TEXT, true);
-        close.setText("✕ Close");
-        close.setGravity(Gravity.CENTER);
-        close.setBackground(stroke(CARD, LINE, 18));
-        close.setOnClickListener(v -> {
-            closeShowThem();
-            refresh();
-        });
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(50), 1);
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(50), 1.4f);
-        lp2.setMargins(dp(8), 0, dp(8), 0);
-        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(0, dp(50), 1);
-        bar.addView(flip, lp1);
-        bar.addView(speakNow, lp2);
-        bar.addView(close, lp3);
-        showThem.addView(bar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
-        rootView.addView(showThem, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        paintShowThem();
-    }
-
-    private void paintShowThem() {
-        if (showThem == null || showWords == null) return;
-        String theirs = ListenService.outText.isEmpty() ? ListenService.answerLanguage(this) : ListenService.outLanguage;
-        String words = ListenService.outText;
-        int ts = ListenService.talkState;
-        if (ts == ListenService.TALK_HEARING) words = "🎙 …";
-        else if (words.isEmpty()) words = "🗣";
-        showWords.setText(words);
-        showWords.setTextSize(TypedValue.COMPLEX_UNIT_SP, FaceOff.bigText(words.length()));
-        showLabel.setText(ListenService.outText.isEmpty()
-                ? "Tap Talk back and speak " + Translate.mine(this) + ". They read it here in " + theirs + "."
-                : "Murmur · " + theirs);
-        // Flipped so the person across the table reads it the right way up.
-        View col = (View) showWords.getParent();
-        col.setRotation(flipped ? 180 : 0);
-    }
-
-    private void closeShowThem() {
-        showing = false;
-        if (showThem != null && rootView != null) rootView.removeView(showThem);
-        showThem = null;
-        showWords = null;
-        showLabel = null;
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (showing) {
-            closeShowThem();
-            refresh();
-            return;
-        }
-        super.onBackPressed();
-    }
-
     /** Saves the captions as a text file in Downloads/Murmur, then offers to share it. */
     private void save() {
         List<ListenService.Caption> caps;
@@ -1093,14 +623,6 @@ public class ListenActivity extends Activity implements ListenService.Watcher, F
                         .format(new Date(c.at))).append("\n\n");
             }
             b.append('[').append(f.format(new Date(c.at))).append("]");
-            if (c.mine) {
-                b.append(" You (said in ").append(c.language).append(")\n");
-                b.append(c.original).append('\n');
-                if (!c.english.isEmpty()) b.append("   In ").append(c.language).append(": ").append(c.english).append('\n');
-                b.append('\n');
-                continue;
-            }
-            if (ListenService.voicesSeen >= 2 && c.speaker >= 0) b.append(' ').append(ListenAudio.voiceLabel(c.speaker));
             if (!c.language.isEmpty()) b.append(" (").append(c.language).append(')');
             b.append('\n');
             if (c.state == ListenService.Caption.DONE) {
