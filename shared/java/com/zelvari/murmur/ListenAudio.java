@@ -352,4 +352,254 @@ final class ListenAudio {
         int cut = p.indexOf(' ', p.length() - 200);
         return p.substring(cut < 0 ? p.length() - 200 : cut + 1);
     }
+
+    // ---- who's talking ---------------------------------------------------------------
+
+    /**
+     * A rough voiceprint of one piece of speech: its typical pitch (Hz, 0 when none was found)
+     * and how bright the voice is (zero-crossing rate). Enough to tell most voices apart in a
+     * small group; it is a best guess, not identification, and nothing is kept after listening.
+     */
+    static final class Voice {
+        final double pitch, bright;
+
+        Voice(double pitch, double bright) {
+            this.pitch = pitch;
+            this.bright = bright;
+        }
+    }
+
+    static Voice voiceOf(short[] pcm) {
+        int win = RATE / 25; // 40 ms
+        int minLag = RATE / 400, maxLag = RATE / 70;
+        ArrayList<Double> pitches = new ArrayList<>(), zcrs = new ArrayList<>();
+        double loudest = 0;
+        for (int at = 0; at + win + maxLag <= pcm.length; at += win) loudest = Math.max(loudest, rms(pcm, at, win));
+        if (loudest < 1) return new Voice(0, 0);
+        for (int at = 0; at + win + maxLag <= pcm.length; at += win) {
+            double r = rms(pcm, at, win);
+            if (r < loudest * 0.35) continue; // only the voiced, louder parts
+            int z = 0;
+            for (int k = at + 1; k < at + win; k++) if ((pcm[k] >= 0) != (pcm[k - 1] >= 0)) z++;
+            zcrs.add(z / (double) win);
+            double e0 = 0;
+            for (int k = at; k < at + win; k++) e0 += (double) pcm[k] * pcm[k];
+            double best = 0;
+            int bestLag = 0;
+            for (int lag = minLag; lag <= maxLag; lag++) {
+                double c = 0, e1 = 0;
+                for (int k = at; k < at + win; k++) {
+                    c += (double) pcm[k] * pcm[k + lag];
+                    e1 += (double) pcm[k + lag] * pcm[k + lag];
+                }
+                double n = c / Math.sqrt(e0 * e1 + 1e-9);
+                if (n > best) {
+                    best = n;
+                    bestLag = lag;
+                }
+            }
+            // Prefer the shortest lag that is nearly as good, so a voice isn't read an octave low.
+            if (best > 0.55) {
+                for (int div = 4; div >= 2; div--) {
+                    int l = bestLag / div;
+                    if (l < minLag) continue;
+                    double c = 0, e1 = 0;
+                    for (int k = at; k < at + win; k++) {
+                        c += (double) pcm[k] * pcm[k + l];
+                        e1 += (double) pcm[k + l] * pcm[k + l];
+                    }
+                    if (c / Math.sqrt(e0 * e1 + 1e-9) > best * 0.92) {
+                        bestLag = l;
+                        break;
+                    }
+                }
+                pitches.add(RATE / (double) bestLag);
+            }
+        }
+        return new Voice(median(pitches), median(zcrs));
+    }
+
+    private static double rms(short[] pcm, int at, int n) {
+        double sum = 0;
+        for (int k = at; k < at + n; k++) sum += (double) pcm[k] * pcm[k];
+        return Math.sqrt(sum / n);
+    }
+
+    private static double median(List<Double> v) {
+        if (v.size() < 3) return 0;
+        ArrayList<Double> s = new ArrayList<>(v);
+        java.util.Collections.sort(s);
+        return s.get(s.size() / 2);
+    }
+
+    /** Groups pieces of speech by voice, so each person gets a colour. */
+    static final class Speakers {
+        static final int MAX = 6;
+        private final ArrayList<double[]> centers = new ArrayList<>(); // {log pitch, bright, count}
+
+        /** The speaker number (0 to 5) for this voice, or -1 when it can't tell. */
+        synchronized int assign(Voice v) {
+            if (v.pitch <= 0) return -1;
+            double lp = Math.log(v.pitch);
+            int best = -1;
+            double bestD = Double.MAX_VALUE;
+            for (int i = 0; i < centers.size(); i++) {
+                double[] c = centers.get(i);
+                double d = Math.abs(lp - c[0]) / 0.16 + Math.abs(v.bright - c[1]) / 0.06;
+                if (d < bestD) {
+                    bestD = d;
+                    best = i;
+                }
+            }
+            if (best >= 0 && (bestD < 1.0 || centers.size() >= MAX)) {
+                double[] c = centers.get(best);
+                double w = Math.min(c[2], 8);
+                c[0] = (c[0] * w + lp) / (w + 1);
+                c[1] = (c[1] * w + v.bright) / (w + 1);
+                c[2]++;
+                return best;
+            }
+            centers.add(new double[]{lp, v.bright, 1});
+            return centers.size() - 1;
+        }
+
+        synchronized void clear() {
+            centers.clear();
+        }
+    }
+
+    // ---- name alerts -------------------------------------------------------------------
+
+    /** The alert words in a setting like "Michael, Mike, boss". */
+    static List<String> alertWords(String setting) {
+        ArrayList<String> out = new ArrayList<>();
+        if (setting == null) return out;
+        for (String w : setting.split("[,;\\n]")) {
+            String t = w.trim();
+            if (t.length() >= 2) out.add(t);
+        }
+        return out;
+    }
+
+    private static String fold(String s) {
+        String n = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        return n.toLowerCase(Locale.ROOT);
+    }
+
+    /** The first alert word said in {@code text} (as a whole word, any case or accent), or null. */
+    static String alertIn(String text, List<String> words) {
+        if (text == null || text.isEmpty()) return null;
+        String t = fold(text);
+        for (String w : words) {
+            String f = fold(w);
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(?<![\\p{L}\\p{N}])" + java.util.regex.Pattern.quote(f) + "(?![\\p{L}\\p{N}])").matcher(t);
+            if (m.find()) return w;
+        }
+        return null;
+    }
+
+    // ---- talk back ---------------------------------------------------------------------
+
+    /**
+     * Collects what he says after tapping Talk back: one turn, ended by a 1.2 s pause once he has
+     * spoken, by tapping Done, or at 20 s. Kept separate from the room's {@link Segmenter} so a
+     * thinking pause mid-sentence doesn't cut him off.
+     */
+    static final class Utterance {
+        static final int END_SILENCE_FRAMES = 60;   // 1.2 s
+        static final int MAX_FRAMES = 1000;         // 20 s
+        /** Gives up when he says nothing at all for this long. */
+        static final int NOTHING_FRAMES = 400;      // 8 s
+        static final int MIN_VOICED_FRAMES = 10;    // 200 ms
+
+        private final ArrayList<short[]> frames = new ArrayList<>();
+        private short[] partial = new short[FRAME];
+        private int partialLen, voiced, silence, lastLoud = -1;
+        private double floor = -1;
+        private boolean done;
+        private volatile double level;
+
+        /** Feeds samples; returns true once the turn is over. */
+        boolean feed(short[] buf, int len) {
+            int i = 0;
+            while (i < len && !done) {
+                int n = Math.min(FRAME - partialLen, len - i);
+                System.arraycopy(buf, i, partial, partialLen, n);
+                partialLen += n;
+                i += n;
+                if (partialLen == FRAME) {
+                    frame(partial);
+                    partial = new short[FRAME];
+                    partialLen = 0;
+                }
+            }
+            return done;
+        }
+
+        private void frame(short[] f) {
+            double r = rms(f);
+            level = Math.min(1.0, r / 4000.0);
+            if (floor < 0 || r < floor) floor = Math.max(40, r);
+            boolean loud = r > Math.max(Segmenter.MIN_SPEECH_RMS, floor * 2.6);
+            frames.add(f);
+            if (loud) {
+                voiced++;
+                silence = 0;
+                lastLoud = frames.size() - 1;
+            } else {
+                silence++;
+            }
+            if (voiced >= MIN_VOICED_FRAMES && silence >= END_SILENCE_FRAMES) done = true;
+            if (frames.size() >= MAX_FRAMES) done = true;
+            if (voiced < 3 && frames.size() >= NOTHING_FRAMES) done = true;
+        }
+
+        void finish() {
+            done = true;
+        }
+
+        boolean done() {
+            return done;
+        }
+
+        double level() {
+            return level;
+        }
+
+        /** Whether he said anything worth sending. */
+        boolean heardSpeech() {
+            return voiced >= MIN_VOICED_FRAMES;
+        }
+
+        /** What he said, trimmed to just before he started and just after he stopped. */
+        short[] pcm() {
+            if (!heardSpeech() || lastLoud < 0) return new short[0];
+            int first = 0;
+            int end = Math.min(frames.size(), lastLoud + 1 + Segmenter.TAIL_FRAMES);
+            int n = (end - first) * FRAME;
+            short[] out = new short[n];
+            for (int k = first; k < end; k++) System.arraycopy(frames.get(k), 0, out, (k - first) * FRAME, FRAME);
+            return out;
+        }
+    }
+
+    /**
+     * The language to answer the room in: the one he picked, else the newest one heard that isn't
+     * his own, else {@code fallback}.
+     */
+    static String theirLanguage(String picked, List<String> heardNewestFirst, String mine, String fallback) {
+        if (picked != null && !picked.isEmpty() && !picked.equalsIgnoreCase(mine)) return picked;
+        if (heardNewestFirst != null) {
+            for (String l : heardNewestFirst) {
+                if (l != null && !l.isEmpty() && !l.equalsIgnoreCase(mine)) return l;
+            }
+        }
+        return fallback;
+    }
+
+    /** Short label for a voice: "Voice A", "Voice B"… */
+    static String voiceLabel(int speaker) {
+        return speaker < 0 ? "" : "Voice " + (char) ('A' + speaker);
+    }
 }

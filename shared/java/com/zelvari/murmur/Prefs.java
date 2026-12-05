@@ -51,6 +51,12 @@ final class Prefs {
     static final String LISTEN_FROM = "listen_from";
     static final String LISTEN_SPEAK = "listen_speak";
     static final String LISTEN_SIZE = "listen_size";
+    /** Listen mode 2.4: name alerts (words, and on/off), offline mode, and the language its packs are ready for. */
+    static final String LISTEN_ALERTS = "listen_alerts";
+    static final String LISTEN_ALERTS_ON = "listen_alerts_on";
+    static final String DEF_LISTEN_ALERTS = "Michael, Mike";
+    static final String LISTEN_OFFLINE = "listen_offline";
+    static final String LISTEN_OFFLINE_READY = "listen_offline_ready";
     /** Texting mode: what he sends goes out in their language, and their replies come back in his. */
     static final String TEXTING = "texting";
     /** The latest incoming message, translated (set by the notification reader or a copy). */

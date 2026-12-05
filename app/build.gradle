@@ -10,8 +10,8 @@ android {
         applicationId 'com.zelvari.murmur'
         minSdk 26
         targetSdk 34
-        versionCode 32
-        versionName '2.3'
+        versionCode 33
+        versionName '2.4'
     }
 
     // The keyboard, AI client and settings keys are shared by the phone and watch apps.
@@ -50,4 +50,12 @@ android {
         abortOnError false
         checkReleaseBuilds false
     }
+}
+
+dependencies {
+    // Fold face-off: shows his words on the cover screen while the Fold is open.
+    implementation 'androidx.window:window:1.3.0'
+    implementation 'androidx.window:window-java:1.3.0'
+    // Offline mode: Google's on-device translator (language packs download once, then no signal needed).
+    implementation 'com.google.mlkit:translate:17.0.3'
 }
