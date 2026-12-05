@@ -231,6 +231,8 @@ public class ListenActivity extends Activity implements ListenService.Watcher {
         tool(row, "A+", v -> textSize(2), 0.8f);
         tool(row, small ? "💾" : "💾 Save", v -> save(), small ? 0.8f : 1.2f);
         tool(row, small ? "🗑" : "🗑 Clear", v -> clearAll(), small ? 0.8f : 1.2f);
+        TextView recap = tool(row, small ? "📝" : "📝 Recap", v -> recap(), small ? 0.8f : 1.3f);
+        recap.setBackground(gradient(0x5522D3EE, 0x558B5CF6, 14));
         return row;
     }
 
@@ -541,7 +543,7 @@ public class ListenActivity extends Activity implements ListenService.Watcher {
         }
         if (!any) return;
         new AlertDialog.Builder(this)
-                .setMessage("Clear everything on the screen? Nothing was saved unless you tapped Save.")
+                .setMessage("Clear everything on the screen? Recap will start fresh too. Nothing was saved unless you tapped Save.")
                 .setPositiveButton("Clear", (d, w) -> {
                     ListenService.clearCaptions();
                     lastDone = -1;
@@ -634,6 +636,162 @@ public class ListenActivity extends Activity implements ListenService.Watcher {
             b.append('\n');
         }
         return b.toString().trim();
+    }
+
+    // ---- Recap ---------------------------------------------------------------------------
+
+    /** Lines since the last Clear, as "[h:mm] what was said" in his language, for the recap. */
+    static String recapText(List<ListenService.Caption> caps, String mine) {
+        StringBuilder b = new StringBuilder();
+        for (ListenService.Caption c : caps) {
+            String line;
+            if (c.state == ListenService.Caption.DONE) {
+                line = c.english.isEmpty() ? c.original : c.english;
+            } else if (!c.original.isEmpty()) {
+                line = c.original + " (not translated)";
+            } else {
+                continue;
+            }
+            line = line.replace('\n', ' ').trim();
+            if (line.isEmpty()) continue;
+            if (b.length() > 0) b.append('\n');
+            b.append('[').append(time(c.at)).append("] ").append(line);
+        }
+        return b.toString();
+    }
+
+    private void recap() {
+        boolean any;
+        synchronized (ListenService.CAPTIONS) {
+            any = !recapText(ListenService.SESSION, Translate.mine(this)).isEmpty()
+                    || ListenService.working() > 0;
+        }
+        if (!any) {
+            ListenService.status = "Nothing to recap yet";
+            ListenService.statusIsProblem = false;
+            shownStatus = null;
+            paintStatus();
+            return;
+        }
+        if (Prefs.get(this, Prefs.API_KEY, "").isEmpty()) {
+            ListenService.status = "Add your API key in Murmur's settings first";
+            ListenService.statusIsProblem = true;
+            shownStatus = null;
+            paintStatus();
+            return;
+        }
+        if (!Prefs.flag(this, "listen_asked_name", false)) {
+            askName();
+            return;
+        }
+        showRecap();
+    }
+
+    /** Once: the name people call him, so the recap can pick out what was said to or about him. */
+    private void askName() {
+        android.widget.EditText in = new android.widget.EditText(this);
+        in.setSingleLine(true);
+        in.setHint("Your first name");
+        in.setText(Prefs.get(this, "listen_name", ""));
+        FrameLayout pad = new FrameLayout(this);
+        pad.setPadding(dp(20), dp(4), dp(20), 0);
+        pad.addView(in);
+        new AlertDialog.Builder(this)
+                .setTitle("What do people call you?")
+                .setMessage("The recap uses it to find what was said to you or about you.")
+                .setView(pad)
+                .setPositiveButton("Recap", (d, w) -> {
+                    Prefs.sp(this).edit().putString("listen_name", in.getText().toString().trim())
+                            .putBoolean("listen_asked_name", true).apply();
+                    showRecap();
+                })
+                .setNegativeButton("Skip", (d, w) -> {
+                    Prefs.sp(this).edit().putBoolean("listen_asked_name", true).apply();
+                    showRecap();
+                })
+                .show();
+    }
+
+    private void showRecap() {
+        TextView body = text(15.5f, TEXT, false);
+        body.setTextIsSelectable(true);
+        body.setLineSpacing(dp(3), 1f);
+        body.setText(ListenService.working() > 0 ? "Finishing the last thing said…" : "Recapping…");
+        ScrollView sv = new ScrollView(this);
+        sv.setPadding(dp(22), dp(8), dp(22), dp(4));
+        sv.addView(body);
+        final String[] result = {null};
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("📝 Recap")
+                .setView(sv)
+                .setPositiveButton("Share", null)
+                .setNegativeButton("Close", null)
+                .create();
+        dialog.setOnShowListener(x -> {
+            View share = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            share.setEnabled(false);
+            share.setOnClickListener(v -> {
+                if (result[0] == null) return;
+                String title = "Murmur Listen recap " + new SimpleDateFormat("MMM d, h:mm a", Locale.US).format(new Date());
+                Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, title)
+                        .putExtra(Intent.EXTRA_TEXT, title + "\n\n" + result[0]);
+                try {
+                    startActivity(Intent.createChooser(send, "Share recap"));
+                } catch (RuntimeException ignored) {
+                }
+            });
+        });
+        dialog.show();
+        waitThenRecap(dialog, body, result, System.currentTimeMillis() + 30000);
+    }
+
+    /** Waits (up to 30 s) for pieces still being heard or translated, then writes the recap. */
+    private void waitThenRecap(AlertDialog dialog, TextView body, String[] result, long deadline) {
+        if (!dialog.isShowing()) return;
+        if (ListenService.working() > 0 && System.currentTimeMillis() < deadline) {
+            ui.postDelayed(() -> waitThenRecap(dialog, body, result, deadline), 500);
+            return;
+        }
+        String mine = Translate.mine(this);
+        String text;
+        int lines;
+        synchronized (ListenService.CAPTIONS) {
+            text = recapText(ListenService.SESSION, mine);
+            lines = ListenService.SESSION.size();
+        }
+        if (text.isEmpty()) {
+            body.setText("Nothing was said yet, so there's nothing to recap.");
+            return;
+        }
+        body.setText(lines > 300 ? "Recapping a long conversation (" + lines + " lines)…" : "Recapping…");
+        String key = Prefs.get(this, Prefs.API_KEY, "");
+        String b = Prefs.get(this, Prefs.BASE_URL, Prefs.DEF_BASE_URL);
+        String base = b.endsWith("/") ? b.substring(0, b.length() - 1) : b;
+        String model = Prefs.get(this, Prefs.LLM_MODEL, Prefs.DEF_LLM_MODEL);
+        String name = Prefs.get(this, "listen_name", "");
+        new Thread(() -> {
+            String out, err = null;
+            try {
+                out = AiClient.recap(base, key, model, text, mine, name).trim();
+                if (out.isEmpty()) err = "The recap came back empty. Try again.";
+            } catch (Exception e) {
+                out = null;
+                err = "Couldn't write the recap: " + (e.getMessage() == null ? "no connection" : e.getMessage())
+                        + "\n\nYour captions are still here. Try Recap again, or tap Save to keep the text.";
+            }
+            final String done = out, problem = err;
+            ui.post(() -> {
+                if (isFinishing() || !dialog.isShowing()) return;
+                if (problem != null) {
+                    body.setText(problem);
+                    return;
+                }
+                result[0] = done;
+                body.setText(done);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+            });
+        }, "murmur-recap").start();
     }
 
     private static String time(long at) {

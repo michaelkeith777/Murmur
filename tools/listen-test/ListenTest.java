@@ -183,6 +183,45 @@ public class ListenTest {
         String tr = ListenActivity.transcript(Arrays.asList(c1, c2, c3), "English");
         check("transcript has both, skips empty miss", tr.contains("Hi\n   Said: Hola") && tr.contains("Bonjour   (not translated)") && tr.split("\\[").length == 3);
 
+        // 13. Recap: lines since Clear, long talks noted in parts, then one recap with the four headings.
+        ListenService.Caption r1 = new ListenService.Caption(20); r1.state = ListenService.Caption.DONE; r1.original = "Nos vemos a las 6"; r1.english = "See you at 6"; r1.language = "Spanish";
+        ListenService.Caption r2 = new ListenService.Caption(21); r2.state = ListenService.Caption.MISSED; r2.original = "Michael trae el pastel";
+        ListenService.Caption r3 = new ListenService.Caption(22); r3.state = ListenService.Caption.MISSED;
+        String rt = ListenActivity.recapText(Arrays.asList(r1, r2, r3), "English");
+        check("recap text: translated line, untranslated kept, empty skipped", rt.split("\n").length == 2
+                && rt.contains("] See you at 6") && rt.contains("Michael trae el pastel (not translated)") && rt.startsWith("["));
+        StringBuilder longTalk = new StringBuilder();
+        for (int i = 0; i < 3000; i++) longTalk.append("[2:").append(i % 60).append("] Line number ").append(i).append(" of a very long talk\n");
+        List<String> parts = AiClient.recapParts(longTalk.toString().trim(), AiClient.RECAP_CHUNK);
+        StringBuilder joined = new StringBuilder();
+        boolean small = true;
+        for (String p : parts) { small &= p.length() <= AiClient.RECAP_CHUNK; if (joined.length() > 0) joined.append('\n'); joined.append(p); }
+        check("recap parts: several, each under the limit, nothing lost", parts.size() > 3 && small && joined.toString().equals(longTalk.toString().trim()));
+        check("recap parts: short talk is one part", AiClient.recapParts("[1:00] hi\n[1:01] bye", AiClient.RECAP_CHUNK).size() == 1);
+        check("recap parts: huge line cut, not dropped", AiClient.recapParts(new String(new char[30000]).replace('\0', 'a'), 100).get(0).length() == 100);
+        HttpServer rs = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        final List<String> recapReqs = new ArrayList<>();
+        rs.createContext("/v1/chat/completions", ex -> {
+            String q = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            recapReqs.add(q);
+            String content = q.contains("You take notes") ? "• 2:00 note" : "Summary: ok";
+            byte[] r = ("{\"choices\":[{\"message\":{\"content\":\"" + content + "\"}}]}").getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, r.length); ex.getResponseBody().write(r); ex.close();
+        });
+        rs.start();
+        String rb = "http://127.0.0.1:" + rs.getAddress().getPort() + "/v1";
+        String out1 = AiClient.recap(rb, "k", "m", rt, "English", "Michael");
+        check("short recap: one request with headings, name, language", out1.equals("Summary: ok") && recapReqs.size() == 1
+                && recapReqs.get(0).contains("Said to or about you") && recapReqs.get(0).contains("Action items")
+                && recapReqs.get(0).contains("Michael trae el pastel") && recapReqs.get(0).contains("The listener's name is Michael")
+                && recapReqs.get(0).contains("Write it in English"));
+        recapReqs.clear();
+        AiClient.recap(rb, "k", "m", longTalk.toString().trim(), "English", "");
+        check("long recap: notes per part, then one recap from the notes", recapReqs.size() == parts.size() + 1
+                && recapReqs.get(recapReqs.size() - 1).contains("Part " + parts.size() + " of " + parts.size())
+                && !recapReqs.get(recapReqs.size() - 1).contains("Line number 0 of"));
+        rs.stop(0);
+
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }

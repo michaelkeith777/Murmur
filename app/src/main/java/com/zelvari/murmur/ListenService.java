@@ -80,6 +80,13 @@ public class ListenService extends Service {
     }
 
     static final ArrayList<Caption> CAPTIONS = new ArrayList<>();
+    /**
+     * Every line since he last tapped Clear, for Recap. The screen keeps only the newest 400;
+     * this keeps the whole conversation (text only, in memory, never audio), so he can leave the
+     * phone listening for hours and still get a recap of all of it. Guarded by CAPTIONS' lock.
+     */
+    static final ArrayList<Caption> SESSION = new ArrayList<>();
+    private static final int SESSION_MAX = 20000;
     static volatile boolean listening;
     static volatile String status = "";
     /** True while the problem in {@link #status} needs him (key rejected, mic busy). */
@@ -112,6 +119,7 @@ public class ListenService extends Service {
     static void clearCaptions() {
         synchronized (CAPTIONS) {
             CAPTIONS.clear();
+            SESSION.clear();
         }
         notifyWatcher();
     }
@@ -121,12 +129,15 @@ public class ListenService extends Service {
         synchronized (CAPTIONS) {
             CAPTIONS.add(c);
             while (CAPTIONS.size() > 400) CAPTIONS.remove(0);
+            SESSION.add(c);
+            if (SESSION.size() > SESSION_MAX) SESSION.subList(0, SESSION.size() - SESSION_MAX).clear();
         }
     }
 
     private static void removeCaption(Caption c) {
         synchronized (CAPTIONS) {
             CAPTIONS.remove(c);
+            SESSION.remove(c);
         }
     }
 

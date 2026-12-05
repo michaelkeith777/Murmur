@@ -27,6 +27,11 @@ double-tap caps lock, auto-capitals, double-space for a period) with a big mic b
 the right. ⌨ goes back to your regular keyboard (long-press for the picker), ↶ undoes the
 last dictation.
 
+## What's new in 2.3.2
+- **📝 Recap** in Listen mode: after a conversation, tap Recap and the AI writes a summary, the key points, anything said to you or about you, and action items (times, places, prices, who agreed to what). Leave the phone listening, walk away, come back, tap Stop, then Recap to catch up.
+- Covers everything since you last tapped Clear, even hours of talk: long conversations are noted in parts first so nothing from the start is lost. Only the text is kept in memory; still no audio. Share the recap from its window.
+- Nothing else changed: same light 2.3 app.
+
 ## What's new in 2.3
 - **Listen mode** (👂): tap one button and Murmur hears the room through the phone's microphone and shows what people say in your language as big live captions, a sentence or so at a time. AI speech-to-text (Whisper large v3 on Groq) detects the language, or pick it for better accuracy; the AI then translates with the last few lines as context.
 - Optional **Read aloud** into your earbuds. On the phone speaker, listening pauses while it reads so it doesn't hear itself.
