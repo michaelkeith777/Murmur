@@ -71,7 +71,80 @@ final class Dict {
             }
         }
         // The file is sorted by frequency, so every bucket already is.
+        d.buildPrefixes();
         return d;
+    }
+
+    /**
+     * How common the most common word starting with a given set of letters is: what the keys
+     * use to tell which of two neighbouring letters a tap on the line between them meant.
+     * Built once per word list change and then only read, so the keys can ask without waiting.
+     */
+    static final class Prefixes {
+        private final String[] keys;
+        private final int[] freq;
+        private final int[] one = new int[26], two = new int[26 * 26];
+        private final int top;
+
+        Prefixes(List<Entry> all) {
+            List<Entry> sorted = new ArrayList<>(all);
+            java.util.Collections.sort(sorted, (a, b) -> a.key.compareTo(b.key));
+            keys = new String[sorted.size()];
+            freq = new int[sorted.size()];
+            java.util.Arrays.fill(one, -1);
+            java.util.Arrays.fill(two, -1);
+            int best = -1;
+            for (int i = 0; i < keys.length; i++) {
+                Entry e = sorted.get(i);
+                keys[i] = e.key;
+                freq[i] = e.freq;
+                best = Math.max(best, e.freq);
+                int a = e.key.charAt(0) - 'a';
+                if (a < 0 || a >= 26) continue;
+                one[a] = Math.max(one[a], e.freq);
+                if (e.key.length() > 1) {
+                    int b = e.key.charAt(1) - 'a';
+                    if (b >= 0 && b < 26) two[a * 26 + b] = Math.max(two[a * 26 + b], e.freq);
+                }
+            }
+            top = best;
+        }
+
+        /** The frequency of the most common word whose letters start with {@code p}, or -1 if none does. */
+        int maxFreq(String p) {
+            int n = p.length();
+            if (n == 0) return top;
+            int a = p.charAt(0) - 'a';
+            if (a < 0 || a >= 26) return -1;
+            if (n == 1) return one[a];
+            int b = p.charAt(1) - 'a';
+            if (b < 0 || b >= 26) return -1;
+            if (n == 2) return two[a * 26 + b];
+            int lo = 0, hi = keys.length;
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                if (keys[mid].compareTo(p) < 0) lo = mid + 1;
+                else hi = mid;
+            }
+            int best = -1;
+            for (int i = lo, seen = 0; i < keys.length && seen < 6000 && keys[i].startsWith(p); i++, seen++) {
+                if (freq[i] > best) best = freq[i];
+            }
+            return best;
+        }
+    }
+
+    private volatile Prefixes prefixes;
+
+    /** Null until the word list has loaded. */
+    Prefixes prefixes() {
+        return prefixes;
+    }
+
+    private void buildPrefixes() {
+        List<Entry> all = new ArrayList<>();
+        for (List<Entry> b : byFirst) all.addAll(b);
+        prefixes = new Prefixes(all);
     }
 
     private void add(Entry e) {
@@ -111,6 +184,7 @@ final class Dict {
                 byLower.put(w.toLowerCase(Locale.ROOT), e);
             }
         }
+        buildPrefixes();
     }
 
     /** The entry for exactly this written word (any case), or null. */

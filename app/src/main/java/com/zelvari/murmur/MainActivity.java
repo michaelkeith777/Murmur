@@ -461,7 +461,7 @@ public class MainActivity extends Activity {
         commands.setChecked(Prefs.flag(this, Prefs.COMMANDS, true));
         learn.setChecked(Prefs.flag(this, Prefs.LEARN, true));
         learnStyle.setChecked(Prefs.flag(this, Prefs.LEARN_STYLE, true));
-        autocorrect.setChecked(Prefs.flag(this, Prefs.AUTO_REPLACE, false));
+        autocorrect.setChecked(Prefs.flag(this, Prefs.AUTO_REPLACE, true));
         swipe.setChecked(Prefs.flag(this, Prefs.SWIPE, true));
         keyVibrate.setChecked(Prefs.flag(this, Prefs.KEY_VIBRATE, true));
         keySound.setChecked(Prefs.flag(this, Prefs.KEY_SOUND, false));

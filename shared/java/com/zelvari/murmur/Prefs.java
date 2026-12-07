@@ -33,7 +33,7 @@ final class Prefs {
     static final String SWIPE = "swipe";
     /** A light buzz on every key. */
     static final String KEY_VIBRATE = "key_vibrate";
-    /** Replace a typo by itself on space. Off by default: Murmur only suggests fixes above the keys. */
+    /** Replace an obvious typo by itself on space ("Fix obvious misspellings"). On since 2.3.3. */
     static final String AUTO_REPLACE = "auto_replace";
     /** Suggestions the user tapped for a typed word, "typed\tpicked" per line, newest last. */
     static final String PICKS = "picks";
@@ -133,10 +133,14 @@ final class Prefs {
      */
     static void migrate(Context c) {
         SharedPreferences p = sp(c);
-        if (p.getInt(SCHEMA, 0) >= 2) return;
+        int was = p.getInt(SCHEMA, 0);
+        if (was >= 3) return;
         SharedPreferences.Editor e = p.edit();
-        if (OLD_STT_MODEL.equals(p.getString(STT_MODEL, "").trim())) e.putString(STT_MODEL, DEF_STT_MODEL);
-        e.putInt(SCHEMA, 2).apply();
+        if (was < 2 && OLD_STT_MODEL.equals(p.getString(STT_MODEL, "").trim())) e.putString(STT_MODEL, DEF_STT_MODEL);
+        // 2.3.3: he asked for obvious typos to be fixed by themselves (Dec 7), so the careful
+        // fixer is switched on once. The switch in settings still turns it off.
+        if (was < 3) e.putBoolean(AUTO_REPLACE, true);
+        e.putInt(SCHEMA, 3).apply();
     }
 
     /**

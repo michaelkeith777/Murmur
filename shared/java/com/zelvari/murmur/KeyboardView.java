@@ -64,6 +64,19 @@ public class KeyboardView extends View {
         void onDeleteSlideEnd(boolean commit);
     }
 
+    /** What the keys ask about the word being typed, to read taps and swipes the way it was meant. */
+    public interface Typing {
+        /**
+         * For each of {@code letters}, ln of how common the word gets with that letter next
+         * ({@code Float.NEGATIVE_INFINITY} when no word goes on that way). Returns how much that
+         * should count, 0 (not at all, nothing to go by) to 1.
+         */
+        float odds(char[] letters, int n, float[] out);
+
+        /** Letters of a word have been typed and no space or symbol since. */
+        boolean midWord();
+    }
+
     static final int CHAR = 0, SHIFT = 1, DEL = 2, MODE = 3, SWITCH = 4, SPACE = 5, ENTER = 6;
     static final int SHIFT_OFF = 0, SHIFT_ONCE = 1, SHIFT_LOCK = 2;
 
@@ -114,6 +127,7 @@ public class KeyboardView extends View {
     private int colorText = 0xFFF2F3F5, colorDim = 0xFF9AA0AC, accent = 0xFF7C5CFF;
 
     private Listener listener;
+    private Typing typing;
     private boolean symbols;
     /** The box takes an address: 0 no, 1 an email address, 2 a web address. */
     private int address;
@@ -130,6 +144,10 @@ public class KeyboardView extends View {
         boolean upActionDone;
         boolean sliding;
         int slideSteps;
+        /** Came right after another key (fast typing): never the start of a swipe. */
+        boolean noSwipe;
+        /** A word was being typed when this finger came down. */
+        boolean midWord;
     }
 
     private final SparseArray<Touch> touches = new SparseArray<>();
@@ -185,6 +203,12 @@ public class KeyboardView extends View {
     };
 
     private static final long LONG_MS = 450;
+    /** A finger that lands this soon after the last key is typing, not starting a swipe. */
+    private static final long SWIPE_COOLDOWN_MS = 250;
+    private long lastDownAt;
+    private final char[] candChars = new char[8];
+    private final float[] candX = new float[8], candY = new float[8], candOdds = new float[8];
+    private final Key[] candKeys = new Key[8];
     /** How far above the touch point a letter tap is aimed, in letter rows. */
     static final float AIM_UP = 0.12f;
     private float lastTapX, lastTapY;
@@ -227,6 +251,10 @@ public class KeyboardView extends View {
 
     void setListener(Listener l) {
         listener = l;
+    }
+
+    void setTyping(Typing t) {
+        typing = t;
     }
 
     void setColors(int key, int mod, int pressed, int text, int dim) {
@@ -549,6 +577,8 @@ public class KeyboardView extends View {
                         k = up;
                         y -= rowLetter * AIM_UP;
                     }
+                    // Near the line between two letters, the word being typed decides.
+                    k = aim(k, x, y);
                     lastTapX = x / keyW - 0.5f;
                     lastTapY = (y - lettersTop) / rowLetter - 0.5f;
                     lastTapLetter = true;
@@ -560,6 +590,9 @@ public class KeyboardView extends View {
                 t.downX = x;
                 t.downY = y;
                 t.downAt = SystemClock.uptimeMillis();
+                t.noSwipe = t.downAt - lastDownAt < SWIPE_COOLDOWN_MS;
+                t.midWord = typing != null && typing.midWord();
+                lastDownAt = t.downAt;
                 touches.put(id, t);
                 press(k);
                 return true;
@@ -580,10 +613,12 @@ public class KeyboardView extends View {
                 int id = touches.keyAt(0);
                 Touch t = touches.valueAt(0);
                 int idx = e.findPointerIndex(id);
-                if (idx < 0 || t.key == null || !isLetter(t.key)) return true;
+                if (idx < 0 || t.key == null || !isLetter(t.key) || t.noSwipe) return true;
                 float x = e.getX(idx), y = e.getY(idx);
                 float dx = x - t.downX, dy = y - t.downY;
-                float far = keyW * 0.6f;
+                // A tap's fingertip can roll a little; a swipe goes well past the next key. In the
+                // middle of a typed word a swipe is rare and a slipping tap is not, so it takes more.
+                float far = Math.max(t.midWord ? keyW * 1.5f : keyW * 0.85f, 20 * density);
                 if (dx * dx + dy * dy > far * far) {
                     Key now = keyAt(x, y);
                     if (now != t.key) startSwipe(id, t, e, idx);
@@ -671,6 +706,36 @@ public class KeyboardView extends View {
             if (hapticsOn) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         }
         return true;
+    }
+
+    /**
+     * The letter a tap at (x, y) meant: the key under the finger, unless the tap is out near a
+     * neighbouring letter and the word being typed goes on far more often with that letter.
+     */
+    private Key aim(Key k, float x, float y) {
+        if (typing == null || symbols || k == null || !isLetter(k)) return k;
+        float tx = x / keyW, ty = (y - lettersTop) / rowLetter;
+        int n = 0, geo = -1;
+        for (Key c : keys) {
+            if (!isLetter(c) || n >= candKeys.length) continue;
+            float cx = c.face.centerX() / keyW, cy = (c.face.centerY() - lettersTop) / rowLetter;
+            if (c != k && (Math.abs(cx - tx) > 1.3f || Math.abs(cy - ty) > 1.3f)) continue;
+            if (c == k) geo = n;
+            candKeys[n] = c;
+            candChars[n] = c.out.charAt(0);
+            candX[n] = cx;
+            candY[n] = cy;
+            n++;
+        }
+        if (geo < 0 || n < 2) return k;
+        float weight;
+        try {
+            weight = typing.odds(candChars, n, candOdds);
+        } catch (RuntimeException e) {
+            return k;
+        }
+        int pick = TapAim.pick(tx, ty, candX, candY, n, geo, candOdds, weight);
+        return candKeys[pick];
     }
 
     private static boolean isDot(Key k) {

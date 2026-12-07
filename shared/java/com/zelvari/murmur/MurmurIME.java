@@ -2973,6 +2973,17 @@ public class MurmurIME extends InputMethodService {
                 onGesture(xs, ys, n);
             }
         });
+        keys.setTyping(new KeyboardView.Typing() {
+            @Override
+            public float odds(char[] letters, int n, float[] out) {
+                return letterOdds(letters, n, out);
+            }
+
+            @Override
+            public boolean midWord() {
+                return !typedWord().isEmpty() && (tmode() || !wordSwiped);
+            }
+        });
         if (suggestions != null) {
             suggestions.removeAllViews();
             for (int i = 0; i < 3; i++) {
@@ -3052,7 +3063,7 @@ public class MurmurIME extends InputMethodService {
         int action = info != null ? info.imeOptions & EditorInfo.IME_MASK_ACTION : 0;
         searchField = var == InputType.TYPE_TEXT_VARIATION_FILTER || action == EditorInfo.IME_ACTION_SEARCH;
         suggestOn = smartField && (type & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) == 0;
-        autocorrectOn = suggestOn && Prefs.flag(this, Prefs.AUTO_REPLACE, false);
+        autocorrectOn = suggestOn && Prefs.flag(this, Prefs.AUTO_REPLACE, true);
         if (keys != null) {
             boolean email = var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
                     || var == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS;
@@ -3138,6 +3149,33 @@ public class MurmurIME extends InputMethodService {
         }
         lastInsertedLength = 0;
         afterKey(letter);
+    }
+
+    /**
+     * For the keys: how common the word being typed gets with each of these letters next, so a
+     * tap on the edge between two keys goes to the one that spells a word. Only in boxes that
+     * take ordinary words, never in passwords, addresses or numbers.
+     */
+    private float letterOdds(char[] letters, int n, float[] out) {
+        if (!suggestOn) return 0f;
+        Dict d = dict;
+        Dict.Prefixes p = d == null ? null : d.prefixes();
+        if (p == null) return 0f;
+        String w = typedWord();
+        // A tap right after a swiped word starts a new word.
+        if (!tmode() && wordSwiped) w = "";
+        String key = Dict.keyOf(w);
+        if (key.length() != w.replace("'", "").length() || key.length() > 24) return 0f;
+        boolean any = false;
+        for (int i = 0; i < n; i++) {
+            char c = Character.toLowerCase(letters[i]);
+            int f = c >= 'a' && c <= 'z' ? p.maxFreq(key + c) : -1;
+            out[i] = f < 0 ? Float.NEGATIVE_INFINITY : f * TapAim.FREQ_TO_LN;
+            if (f >= 0) any = true;
+        }
+        if (!any) return 0f;
+        // The first letter of a word says less about what comes next than the letters after it.
+        return key.isEmpty() ? 0.5f : 1f;
     }
 
     // ---- where each letter was tapped, for fixes that know a near miss -------------------

@@ -171,7 +171,7 @@ final class Corrector {
         }
 
         if (!plain) return r;
-        if (exact == null) r.sure = sureFix(typed, key, best);
+        r.sure = sureFix(typed, key, best, exact);
         if (exact != null) {
             // "i" → "I", "i'm" → "I'm": same word, the list knows how to write it.
             if (!exact.word.equals(typed) && exact.word.equalsIgnoreCase(typed)
@@ -202,27 +202,74 @@ final class Corrector {
     static final int SURE_FREQ = 280;
     /** How far ahead of the next guess the fix has to be (score units). */
     static final float SURE_MARGIN = 0.6f;
+    /** Common misspellings the word list holds as words because people type them so often. */
+    private static final java.util.Map<String, String> MISSPELLED = new java.util.HashMap<>();
+    static {
+        String[][] pairs = {
+                {"alot", "a lot"}, {"untill", "until"}, {"tommorow", "tomorrow"}, {"comming", "coming"},
+                {"realy", "really"}, {"seperate", "separate"}, {"occured", "occurred"}, {"happend", "happened"},
+                {"wich", "which"}, {"belive", "believe"}, {"goverment", "government"}, {"begining", "beginning"},
+                {"helo", "hello"}, {"yhe", "the"}, {"rhe", "the"},
+                // Typos the subtitle counts picked up as words (all far rarer than the word meant).
+                {"mok", "mom"}, {"iive", "I've"}, {"sais", "said"}, {"sant", "want"}, {"bly", "boy"},
+                {"sau", "say"}, {"fromm", "from"}, {"sion", "soon"}, {"tali", "talk"}, {"alo", "all"},
+                {"bim", "him"}, {"mert", "meet"}, {"gona", "gonna"}, {"itt", "it"}, {"tthe", "the"},
+                {"yim", "him"}, {"hef", "her"}, {"ook", "ok"}, {"yiu", "you"}, {"doss", "does"},
+                {"bax", "bad"}, {"thr", "the"}, {"geet", "get"}, {"ome", "one"}, {"daya", "days"},
+                {"affraid", "afraid"}, {"gott", "got"}, {"tbe", "the"}, {"mich", "much"}, {"iss", "is"},
+                {"xan", "can"}, {"ane", "and"}, {"persson", "person"}, {"inder", "under"}, {"ler", "let"},
+                {"loy", "lot"}, {"tlak", "talk"}, {"waa", "was"}, {"gota", "gotta"}, {"miney", "money"},
+                {"meep", "keep"}, {"tto", "to"}, {"uuh", "uh"}, {"handa", "hands"}, {"sont", "don't"},
+                {"deen", "seen"}, {"tye", "the"}, {"mang", "many"}, {"cann", "can"}, {"loong", "long"},
+                {"thay", "that"}, {"mim", "mom"}, {"kean", "mean"}, {"wilk", "will"}, {"gis", "his"},
+                {"anny", "any"}, {"mab", "man"}, {"ard", "are"}, {"beej", "been"}, {"dint", "don't"},
+                {"mase", "made"}, {"weng", "went"}, {"shere", "where"}, {"hus", "his"}, {"kida", "kids"},
+                {"hin", "him"}, {"satch", "watch"},
+        };
+        for (String[] p : pairs) MISSPELLED.put(p[0], p[1]);
+    }
 
     /**
-     * The careful autocorrect. Fixes a word only when all of these hold: it isn't in the word
-     * list (his own words and names are in it, so they're never touched), it's three letters or
-     * more, all small letters after the first, it starts like the fix (or its first two letters
-     * are swapped), the fix is one slip away (a neighbouring key, a swap, a doubled or missed
-     * letter; for 3 and 4 letter words only a near slip), the fix is a common word, and no other
-     * word comes close. Anything else stays as typed, with the fixes above the keys.
+     * The careful autocorrect ("Fix obvious misspellings"). Fixes a word only when all of these
+     * hold: it isn't a word (or it's one of the well-known misspellings and typos that the
+     * word list counts as words); his own words and names are never touched;
+     * it's three letters or more, all small letters after the first; the fix is one slip away
+     * (a neighbouring key, a swap, a doubled or missed letter); the fix is a common word; and no
+     * other word comes close. A slip on the first letter ("fhe" for "the") needs a more common
+     * fix and a clearer lead. Anything else stays as typed, with the fixes above the keys.
      */
-    private static String sureFix(String typed, String key, List<Cand> best) {
+    /** One of the misspellings above (for tests). */
+    static boolean isKnownMisspelling(String w) {
+        return MISSPELLED.containsKey(Dict.keyOf(w));
+    }
+
+    private static String sureFix(String typed, String key, List<Cand> best, Dict.Entry exact) {
         if (key.length() < 3 || key.length() != typed.replace("'", "").length()) return null;
         for (int i = 1; i < typed.length(); i++) if (Character.isUpperCase(typed.charAt(i))) return null;
-        if (best.isEmpty() || best.get(0).completion) return null;
-        Cand top = best.get(0);
-        float most = key.length() <= 4 ? 0.6f : 1.0f;
-        if (top.dist > most + 0.001f || top.e.freq < SURE_FREQ || top.e.quiet) return null;
+        if (exact != null) {
+            if (exact.user) return null;
+            String m = MISSPELLED.get(key);
+            return m == null ? null : Dict.matchCase(typed, m);
+        }
+        List<Cand> others = new ArrayList<>(best.size());
+        for (Cand c : best) if (c.e != exact) others.add(c);
+        if (others.isEmpty() || others.get(0).completion) return null;
+        Cand top = others.get(0);
+        // A centred tap on a key diagonal to the right one costs a little over a plain slip.
+        float most = key.length() <= 4 ? 0.65f : 1.0f;
+        if (top.dist > most + 0.001f || top.e.quiet) return null;
         String k = top.e.key;
         boolean sameStart = k.charAt(0) == key.charAt(0)
                 || (k.length() > 1 && k.charAt(0) == key.charAt(1) && k.charAt(1) == key.charAt(0));
-        if (!sameStart) return null;
-        if (best.size() > 1 && top.score - best.get(1).score < SURE_MARGIN) return null;
+        int needFreq = SURE_FREQ;
+        float margin = SURE_MARGIN;
+        if (!sameStart) {
+            if (!adjacent(k.charAt(0), key.charAt(0))) return null;
+            needFreq = key.length() == 3 ? 550 : 350;
+            margin = key.length() == 3 ? 1.2f : 0.9f;
+        }
+        if (top.e.freq < needFreq) return null;
+        if (others.size() > 1 && top.score - others.get(1).score < margin) return null;
         return Dict.matchCase(typed, top.e.word);
     }
 
