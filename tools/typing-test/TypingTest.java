@@ -84,7 +84,11 @@ public class TypingTest {
                 {"realy", "really"}, {"comming", "coming"}, {"Teh", "The"}, {"ckme", "come"}, {"yhey", "they"},
                 {"qith", "with"}, {"ghink", "think"}, {"noney", "money"},
                 // Typed by Michael in Gmail search, Dec 7.
-                {"isnt", "isn't"}, {"gling", "going"}, {"woek", "work"}, {"thks", "this"}, {"ismt", "isn't"}};
+                {"isnt", "isn't"}, {"gling", "going"}, {"woek", "work"}, {"thks", "this"}, {"ismt", "isn't"},
+                // Typos that happen to spell a rare word are still typos (Dec 7).
+                {"hou", "you"}, {"thr", "the"}, {"dor", "for"}, {"sith", "with"}, {"xan", "can"}, {"fet", "get"},
+                {"bim", "him"}, {"tou", "you"}, {"aol", "all"}, {"tht", "that"}, {"abot", "about"}, {"lke", "like"},
+                {"thhe", "the"}, {"jello", "hello"}, {"toady", "today"}, {"wafer", "water"}};
         int fixed = 0;
         for (String[] f : fixes) {
             Corrector.Result r = Corrector.suggest(d, f[0], 3, null);
@@ -96,8 +100,9 @@ public class TypingTest {
         // 2. Words the user means are left alone: names, slang, short words, real words.
         // His own words (vocabulary, kept words) are in the list, so they're never touched.
         d.setUserWords(java.util.Arrays.asList("Groq", "Zelvari"));
-        String[] leave = {"Zelvari", "groq", "lol", "u", "ur", "im", "fo", "ot", "wafer", "looms", "jello", "vetting",
-                "pater", "toady", "ilk", "dour", "minuet", "yurt", "thongs", "briny", "gonna", "realise", "tho"};
+        String[] leave = {"Zelvari", "groq", "lol", "u", "ur", "im", "fo", "ot", "gonna", "realise", "tho",
+                "chanted", "stooped", "eyed", "hops", "threes", "dripped", "plated", "thongs", "looms", "vetting",
+                "lmao", "bruh", "tbh", "ngl", "fr", "idk", "smh", "Hostinger", "TikTok", "FedEx"};
         int left = 0;
         for (String w : leave) {
             Corrector.Result r = Corrector.suggest(d, w, 3, null);
@@ -106,18 +111,24 @@ public class TypingTest {
         }
         check(left == leave.length, "words he means left alone: " + left + "/" + leave.length);
 
-        // 3. No word in the list is changed except the known misspellings (every 4th word, for time).
-        int changed = 0, seen = 0;
+        // 3. No common word is ever changed (every 4th word, for time). A rare word that is one slip
+        // from a far commoner one ("jello", "fet") may be read as that slip, but only rarely.
+        int changed = 0, seen = 0, rareChanged = 0, rareSeen = 0;
         for (int i = 0; i < all.size(); i += 4) {
             String w = all.get(i);
-            seen++;
+            Dict.Entry e = d.lookup(w);
+            boolean common = e != null && e.freq >= 300;
+            if (common) seen++; else rareSeen++;
             Corrector.Result r = Corrector.suggest(d, w, 3, null);
             if (r.sure != null && !Corrector.isKnownMisspelling(w)) {
-                changed++;
-                System.out.println("  real word changed: " + w + " -> " + r.sure);
+                if (common) {
+                    changed++;
+                    System.out.println("  common word changed: " + w + " -> " + r.sure);
+                } else rareChanged++;
             }
         }
-        check(changed == 0, "real words changed: " + changed + " of " + seen);
+        check(changed == 0, "common words changed: " + changed + " of " + seen);
+        check(rareChanged < rareSeen * 0.02, "rare words read as a slip: " + rareChanged + " of " + rareSeen);
 
         // 4. One-key slips in common words, tapped near the line between the keys or on the wrong key.
         String[] common = ("the and you that have with this what your just know like there they will about would "

@@ -148,6 +148,13 @@
             style="@style/Hint"
             android:text="On: when you hit space, Murmur fixes a word only when it's clearly a slip and one common word is what you meant, like teh, fhe or yhe to the, or tht to that. Real words, your own words and names, and capitalized words mid-sentence are never changed. The fix shows in bold above the keys first, and backspace right after puts back what you typed. Off: Murmur never changes a word on its own; it shows the best fixes above the keys and swaps one in only when you tap it. Either way, a tap on the edge between two letters goes to the one that spells a word, and Murmur learns where your finger lands on each key (cover and inside screens apart), so taps get more accurate the more you type." />
         <Switch
+            android:id="@+id/typing_debug"
+            style="@style/Label"
+            android:text="Show what each space fixed" />
+        <TextView
+            style="@style/Hint"
+            android:text="A check line for typo fixing: after each word, the bar above the keys says what Murmur changed it to, or why it left it alone." />
+        <Switch
             android:id="@+id/swipe"
             style="@style/Label"
             android:text="Swipe typing" />

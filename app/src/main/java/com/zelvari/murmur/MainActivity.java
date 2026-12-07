@@ -25,7 +25,7 @@ public class MainActivity extends Activity {
     private TextView stepMic, stepEnable, stepPick, stepOneTap;
     private EditText apiKey, style, vocab, language, baseUrl, sttModel, llmModel;
     private Switch cleanup, autoStart, autoReturn, commands, learn, learnStyle;
-    private Switch autocorrect, swipe, keyVibrate, keySound, narrowNumbers;
+    private Switch autocorrect, typingDebug, swipe, keyVibrate, keySound, narrowNumbers;
     private SeekBar narrowSize;
     private TextView narrowSizeLabel;
     private Spinner tone, theme;
@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
         learn = findViewById(R.id.learn);
         learnStyle = findViewById(R.id.learn_style);
         autocorrect = findViewById(R.id.autocorrect);
+        typingDebug = findViewById(R.id.typing_debug);
         swipe = findViewById(R.id.swipe);
         keyVibrate = findViewById(R.id.key_vibrate);
         keySound = findViewById(R.id.key_sound);
@@ -462,6 +463,7 @@ public class MainActivity extends Activity {
         learn.setChecked(Prefs.flag(this, Prefs.LEARN, true));
         learnStyle.setChecked(Prefs.flag(this, Prefs.LEARN_STYLE, true));
         autocorrect.setChecked(Prefs.flag(this, Prefs.AUTO_REPLACE, true));
+        typingDebug.setChecked(Prefs.flag(this, Prefs.TYPING_DEBUG, false));
         swipe.setChecked(Prefs.flag(this, Prefs.SWIPE, true));
         keyVibrate.setChecked(Prefs.flag(this, Prefs.KEY_VIBRATE, true));
         keySound.setChecked(Prefs.flag(this, Prefs.KEY_SOUND, false));
@@ -508,6 +510,7 @@ public class MainActivity extends Activity {
                 .putBoolean(Prefs.LEARN, learn.isChecked())
                 .putBoolean(Prefs.LEARN_STYLE, learnStyle.isChecked())
                 .putBoolean(Prefs.AUTO_REPLACE, autocorrect.isChecked())
+                .putBoolean(Prefs.TYPING_DEBUG, typingDebug.isChecked())
                 .putBoolean(Prefs.SWIPE, swipe.isChecked())
                 .putBoolean(Prefs.KEY_VIBRATE, keyVibrate.isChecked())
                 .putBoolean(Prefs.KEY_SOUND, keySound.isChecked())

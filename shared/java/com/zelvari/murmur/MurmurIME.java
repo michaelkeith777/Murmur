@@ -314,6 +314,7 @@ public class MurmurIME extends InputMethodService {
             // The user moved the cursor: leave the word as it is.
             InputConnection ic = getCurrentInputConnection();
             if (ic != null) ic.finishComposingText();
+            droppedWord = word.toString();
             resetWord();
             hideStrip();
         }
@@ -2879,6 +2880,8 @@ public class MurmurIME extends InputMethodService {
     private boolean wordNoCorrect;
     /** The word was picked back up by deleting into it and hasn't been changed since. */
     private boolean wordPristine;
+    /** The word the editor dropped (cursor moved) while it was being typed, for the check line. */
+    private String droppedWord;
     private String keepAsTyped;
     private final List<String> swipeAlts = new ArrayList<>();
     private boolean smartField, suggestOn, autocorrectOn, searchField;
@@ -3151,7 +3154,11 @@ public class MurmurIME extends InputMethodService {
         float[] tap = pendingTap;
         pendingTap = null;
         if (ic == null) return;
-        noteTap(s, tap);
+        // A letter's tap is noted now; anything else ends the word first (which reads the taps).
+        boolean tapLetter = s.length() == 1 && Character.isLetter(s.charAt(0));
+        if (tapLetter) noteTap(s, tap);
+        else if (word.length() > 0 && !tmode()) ui.post(this::clearTaps);
+        else clearTaps();
         if (tmode()) {
             lastCharShift = shift;
             tAppend(s, ".,!?;:".contains(s));
@@ -3360,10 +3367,26 @@ public class MurmurIME extends InputMethodService {
         String out = typed;
         boolean keep = typed.equals(keepAsTyped);
         boolean code = shortcuts.containsKey(Clips.codeOf(typed));
+        String why = null;
         if (correct && autocorrectOn && !wordSwiped && !wordNoCorrect && !wordPristine && !keep && !code && dict != null) {
             Corrector.Result r = resultFor(typed);
             if (r != null && r.sure != null && capsOk(ic, typed)) out = r.sure;
+            else if (r != null && r.sure != null) why = "kept “" + typed + "”: a capital mid-sentence is usually a name";
+            else if (r != null && r.valid) why = "“" + typed + "” is a word, left as is";
+            else if (r != null) why = "kept “" + typed + "”: not sure" + (r.suggestions.isEmpty() ? ", nothing close"
+                    : " between " + String.join(", ", r.suggestions.subList(0, Math.min(2, r.suggestions.size()))));
+        } else if (correct) {
+            why = !smartField ? "fixing is off in password and address boxes"
+                    : !suggestOn ? "fixing is off in log-in and code boxes"
+                    : !autocorrectOn ? "Fix obvious misspellings is switched off in Murmur settings"
+                    : wordSwiped ? "swiped words aren't changed"
+                    : wordNoCorrect ? "kept “" + typed + "”: it touches other letters or a number"
+                    : wordPristine ? "kept “" + typed + "”: picked back up by deleting"
+                    : keep ? "kept “" + typed + "”: you put it back"
+                    : code ? "a shortcut code" : null;
         }
+        final String debugLine = !Prefs.flag(this, Prefs.TYPING_DEBUG, false) || !correct ? null
+                : !out.equals(typed) ? "✓ " + typed + " → " + out : why;
         if (keep) {
             Learn.keepTypedWord(this, typed);
             refreshUserWords();
@@ -3382,6 +3405,7 @@ public class MurmurIME extends InputMethodService {
             }
         }
         hideStrip();
+        if (debugLine != null && status != null && !recording && !busy) render(debugLine);
     }
 
     /**
@@ -3902,8 +3926,8 @@ public class MurmurIME extends InputMethodService {
         long now = SystemClock.uptimeMillis();
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
-        clearTaps();
         if (tmode()) {
+            clearTaps();
             // Double-tap space for ". " here too.
             int n = tbuf.length();
             if (now - lastSpaceTap < 450 && n >= 2 && tbuf.charAt(n - 1) == ' '
@@ -3926,8 +3950,13 @@ public class MurmurIME extends InputMethodService {
         }
         if (hadWord) {
             clearRevert();
+            // finishWord reads where each letter was tapped, so the taps are cleared after it.
             finishWord(true);
+        } else if (droppedWord != null && Prefs.flag(this, Prefs.TYPING_DEBUG, false) && status != null) {
+            render("kept “" + droppedWord + "”: the app took the word back before space (cursor moved)");
         }
+        droppedWord = null;
+        clearTaps();
         // Double-tap space for ". ", like most phone keyboards.
         if (!hadWord && now - lastSpaceTap < 450) {
             CharSequence before = ic.getTextBeforeCursor(2, 0);

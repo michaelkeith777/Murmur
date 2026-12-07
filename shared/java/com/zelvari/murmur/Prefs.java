@@ -37,6 +37,8 @@ final class Prefs {
     static final String AUTO_REPLACE = "auto_replace";
     /** Where his finger lands on each key, learned as he types (TouchModel). */
     static final String TOUCH_MODEL = "touch_model";
+    /** Show above the keys what each space fixed, or why it left the word alone. */
+    static final String TYPING_DEBUG = "typing_debug";
     /** Suggestions the user tapped for a typed word, "typed\tpicked" per line, newest last. */
     static final String PICKS = "picks";
     /** Speak to translate: the target language, and whether it's on. */
@@ -136,13 +138,15 @@ final class Prefs {
     static void migrate(Context c) {
         SharedPreferences p = sp(c);
         int was = p.getInt(SCHEMA, 0);
-        if (was >= 3) return;
+        if (was >= 4) return;
         SharedPreferences.Editor e = p.edit();
         if (was < 2 && OLD_STT_MODEL.equals(p.getString(STT_MODEL, "").trim())) e.putString(STT_MODEL, DEF_STT_MODEL);
         // 2.3.3: he asked for obvious typos to be fixed by themselves (Dec 7), so the careful
         // fixer is switched on once. The switch in settings still turns it off.
-        if (was < 3) e.putBoolean(AUTO_REPLACE, true);
-        e.putInt(SCHEMA, 3).apply();
+        // 2.3.6: he asked again (Dec 7, midday) for every obvious typo to be fixed, so it's
+        // switched on once more in case an older setting kept it off.
+        if (was < 4) e.putBoolean(AUTO_REPLACE, true);
+        e.putInt(SCHEMA, 4).apply();
     }
 
     /**

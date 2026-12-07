@@ -180,7 +180,7 @@ final class Corrector {
         if (r.suggestions.isEmpty() && key.length() >= 3) heading(dict, typed, key, r, max);
 
         if (!plain) return r;
-        r.sure = sureFix(typed, key, best, exact);
+        r.sure = sureFix(dict, typed, key, best, exact);
         if (exact != null) {
             // "i" → "I", "i'm" → "I'm": same word, the list knows how to write it.
             if (!exact.word.equals(typed) && exact.word.equalsIgnoreCase(typed)
@@ -252,20 +252,22 @@ final class Corrector {
         return MISSPELLED.containsKey(Dict.keyOf(w));
     }
 
-    private static String sureFix(String typed, String key, List<Cand> best, Dict.Entry exact) {
+    private static String sureFix(Dict dict, String typed, String key, List<Cand> best, Dict.Entry exact) {
         if (key.length() < 3 || key.length() != typed.replace("'", "").length()) return null;
         for (int i = 1; i < typed.length(); i++) if (Character.isUpperCase(typed.charAt(i))) return null;
+        List<Cand> others = new ArrayList<>(best.size());
+        for (Cand c : best) if (c.e != exact) others.add(c);
         if (exact != null) {
             if (exact.user) return null;
             String m = MISSPELLED.get(key);
-            return m == null ? null : Dict.matchCase(typed, m);
+            if (m != null) return Dict.matchCase(typed, m);
+            return formOfKnownWord(dict, key) ? null : slipOntoRareWord(typed, key, exact, others);
         }
-        List<Cand> others = new ArrayList<>(best.size());
-        for (Cand c : best) if (c.e != exact) others.add(c);
         if (others.isEmpty() || others.get(0).completion) return null;
         Cand top = others.get(0);
-        // A centred tap on a key diagonal to the right one costs a little over a plain slip.
-        float most = key.length() <= 4 ? 0.76f : 1.0f;
+        // Up to one full edit in a short word, a little more in a long one; past a plain slip the
+        // winner has to be clear (below).
+        float most = key.length() <= 4 ? 1.0f : 1.3f;
         if (top.dist > most + 0.001f || top.e.quiet) return null;
         String k = top.e.key;
         boolean sameStart = k.charAt(0) == key.charAt(0)
@@ -277,7 +279,17 @@ final class Corrector {
             needFreq = key.length() == 3 ? 550 : 350;
             margin = key.length() == 3 ? 1.2f : 0.9f;
         }
+        // Past a plain slip (an extra letter in a short word, two slips in a long one) only a
+        // clear winner is taken.
+        float plain = key.length() <= 4 ? 0.76f : 1.0f;
+        if (top.dist > plain + 0.001f) {
+            margin = Math.max(margin, 1.2f);
+            needFreq = Math.max(needFreq, 350);
+        }
         if (top.e.freq < needFreq) return null;
+        // "tht": "that" is one missed letter, "the" a far key; the nearer common word wins.
+        if (sameStart && top.dist <= plain + 0.001f && top.e.freq >= 500 && others.size() > 1
+                && others.get(1).dist >= top.dist + 0.25f) margin = Math.min(margin, 0.2f);
         if (others.size() > 1 && top.score - others.get(1).score < margin) return null;
         return Dict.matchCase(typed, top.e.word);
     }
@@ -305,6 +317,68 @@ final class Corrector {
                 }
             }
         }
+    }
+
+    /** A typed word this rare (outside about the 30,000 commonest) can still be a slip. */
+    private static final int RARE_MAX = 300;
+    /** ...onto a word at least this common, and this much commoner. */
+    private static final int SLIP_TARGET = 450, SLIP_GAP = 200;
+    /** One slip at most (a neighbouring key, a doubled letter, two letters swapped). */
+    private static final float SLIP = 0.6f, SLIP_MARGIN = 0.3f;
+
+    /**
+     * A typo that happens to spell a rare word ("hou", "thr", "sith", "dor") is still a typo:
+     * when one slip away is a far commoner word and nothing else is close, that's the fix.
+     */
+    private static String slipOntoRareWord(String typed, String key, Dict.Entry exact, List<Cand> others) {
+        if (exact.freq >= RARE_MAX || exact.quiet) return null;
+        Cand top = null;
+        int at = 0;
+        for (; at < others.size(); at++) {
+            if (!others.get(at).completion) {
+                top = others.get(at);
+                break;
+            }
+        }
+        if (top == null || top.e.quiet || top.dist > SLIP + 0.001f) return null;
+        if (top.e.freq < SLIP_TARGET || top.e.freq - exact.freq < SLIP_GAP) return null;
+        String k = top.e.key;
+        if (k.length() < 2) return null;
+        boolean sameStart = k.charAt(0) == key.charAt(0)
+                || (k.charAt(0) == key.charAt(1) && k.charAt(1) == key.charAt(0));
+        if (!sameStart && (!adjacent(k.charAt(0), key.charAt(0)) || top.e.freq - exact.freq < SLIP_GAP + 70)) return null;
+        for (int i = at + 1; i < others.size(); i++) {
+            Cand c = others.get(i);
+            if (c.completion) continue;
+            if (top.score - c.score < SLIP_MARGIN) return null;
+            break;
+        }
+        return Dict.matchCase(typed, top.e.word);
+    }
+
+    /**
+     * "chanted", "stooped", "eyed", "hops", "threes": a rare word built from a known word with an
+     * ordinary ending reads as meant, so it isn't treated as a slip onto a commoner word.
+     */
+    static boolean formOfKnownWord(Dict dict, String key) {
+        String[] ends = {"s", "es", "ed", "d", "ing", "er", "ers", "est", "ly"};
+        for (String end : ends) {
+            if (!key.endsWith(end)) continue;
+            String base = key.substring(0, key.length() - end.length());
+            if (base.length() < 3) continue;
+            if (known(dict, base)) return true;
+            if (end.equals("ing") || end.equals("ed") || end.equals("er") || end.equals("est")) {
+                if (known(dict, base + "e")) return true;
+                int n = base.length();
+                if (n >= 4 && base.charAt(n - 1) == base.charAt(n - 2) && known(dict, base.substring(0, n - 1))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean known(Dict dict, String w) {
+        Dict.Entry e = dict.lookup(w);
+        return e != null && !e.quiet && e.freq >= 250;
     }
 
     private static Cand firstCorrection(List<Cand> best) {
