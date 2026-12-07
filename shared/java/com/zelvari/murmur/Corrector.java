@@ -47,6 +47,11 @@ final class Corrector {
     }
 
     private static final float SUB_NEAR = 0.5f, SUB_FAR = 1f, INDEL = 1f, DOUBLE = 0.3f, SWAP = 0.6f;
+    /**
+     * A letter left out costs less than one typed extra: on a phone a skipped letter ("tht",
+     * "abot") is the commoner slip of the two.
+     */
+    private static final float MISS = 0.75f, EXTRA = INDEL;
     private static final float WEIGHT = 2.4f;
 
     /** Edit distance where neighbouring-key slips, doubled letters and swaps are cheap. */
@@ -84,10 +89,10 @@ final class Corrector {
                 float sub = subCost(ca, cb, taps == null ? null : taps[i - 1]);
                 float best = d[i - 1][j - 1] + sub;
                 // Typed an extra letter (a doubled one is the cheap, common case).
-                float del = i > 1 && a.charAt(i - 2) == ca ? DOUBLE : INDEL;
+                float del = i > 1 && a.charAt(i - 2) == ca ? DOUBLE : EXTRA;
                 best = Math.min(best, d[i - 1][j] + del);
                 // Missed a letter (again, a doubled one is cheap).
-                float ins = j > 1 && b.charAt(j - 2) == cb ? DOUBLE : INDEL;
+                float ins = j > 1 && b.charAt(j - 2) == cb ? DOUBLE : MISS;
                 best = Math.min(best, d[i][j - 1] + ins);
                 if (i > 1 && j > 1 && ca == b.charAt(j - 2) && a.charAt(i - 2) == cb) {
                     best = Math.min(best, d[i - 2][j - 2] + SWAP);
@@ -170,6 +175,10 @@ final class Corrector {
             if (r.suggestions.size() >= max) break;
         }
 
+        // Nothing close: offer the words the start of it is heading for, so the bar never goes
+        // blank in the middle of a word ("becaux" still shows "because").
+        if (r.suggestions.isEmpty() && key.length() >= 3) heading(dict, typed, key, r, max);
+
         if (!plain) return r;
         r.sure = sureFix(typed, key, best, exact);
         if (exact != null) {
@@ -201,7 +210,7 @@ final class Corrector {
     /** Common enough that fixing to it is safe: about the 25,000 most used words. */
     static final int SURE_FREQ = 280;
     /** How far ahead of the next guess the fix has to be (score units). */
-    static final float SURE_MARGIN = 0.6f;
+    static final float SURE_MARGIN = 0.5f;
     /** Common misspellings the word list holds as words because people type them so often. */
     private static final java.util.Map<String, String> MISSPELLED = new java.util.HashMap<>();
     static {
@@ -256,7 +265,7 @@ final class Corrector {
         if (others.isEmpty() || others.get(0).completion) return null;
         Cand top = others.get(0);
         // A centred tap on a key diagonal to the right one costs a little over a plain slip.
-        float most = key.length() <= 4 ? 0.65f : 1.0f;
+        float most = key.length() <= 4 ? 0.76f : 1.0f;
         if (top.dist > most + 0.001f || top.e.quiet) return null;
         String k = top.e.key;
         boolean sameStart = k.charAt(0) == key.charAt(0)
@@ -271,6 +280,31 @@ final class Corrector {
         if (top.e.freq < needFreq) return null;
         if (others.size() > 1 && top.score - others.get(1).score < margin) return null;
         return Dict.matchCase(typed, top.e.word);
+    }
+
+    /** The commonest words that start the way {@code key} does, longest matching start first. */
+    private static void heading(Dict dict, String typed, String key, Result r, int max) {
+        synchronized (dict) {
+            int b = key.charAt(0) - 'a';
+            if (b < 0 || b >= 26) return;
+            for (int len = key.length() - 1; len >= 2 && r.suggestions.isEmpty(); len--) {
+                String p = key.substring(0, len);
+                List<Dict.Entry> top = new ArrayList<>();
+                for (Dict.Entry e : dict.byFirst[b]) {
+                    if (e.quiet || !e.key.startsWith(p)) continue;
+                    int at = top.size();
+                    while (at > 0 && top.get(at - 1).freq < e.freq) at--;
+                    if (at < max) {
+                        top.add(at, e);
+                        if (top.size() > max) top.remove(top.size() - 1);
+                    }
+                }
+                for (Dict.Entry e : top) {
+                    String w = Dict.matchCase(typed, e.word);
+                    if (!w.equals(typed) && !r.suggestions.contains(w)) r.suggestions.add(w);
+                }
+            }
+        }
     }
 
     private static Cand firstCorrection(List<Cand> best) {

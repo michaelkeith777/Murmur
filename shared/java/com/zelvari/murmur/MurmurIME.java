@@ -360,6 +360,7 @@ public class MurmurIME extends InputMethodService {
 
     @Override
     public void onFinishInputView(boolean finishingInput) {
+        saveTouchModel(false);
         inputShown = false;
         tEnd(true);
         if (word.length() > 0) {
@@ -2876,6 +2877,8 @@ public class MurmurIME extends InputMethodService {
     private boolean wordSwiped;
     /** Don't autocorrect this word: it touches a number or other letters, or the user kept it. */
     private boolean wordNoCorrect;
+    /** The word was picked back up by deleting into it and hasn't been changed since. */
+    private boolean wordPristine;
     private String keepAsTyped;
     private final List<String> swipeAlts = new ArrayList<>();
     private boolean smartField, suggestOn, autocorrectOn, searchField;
@@ -2973,6 +2976,7 @@ public class MurmurIME extends InputMethodService {
                 onGesture(xs, ys, n);
             }
         });
+        keys.setTouchModel(touchModel());
         keys.setTyping(new KeyboardView.Typing() {
             @Override
             public float odds(char[] letters, int n, float[] out) {
@@ -3102,10 +3106,36 @@ public class MurmurIME extends InputMethodService {
         return false;
     }
 
+    private TouchModel touchModel;
+
+    private TouchModel touchModel() {
+        if (touchModel == null) touchModel = TouchModel.load(Prefs.sp(this).getString(Prefs.TOUCH_MODEL, null));
+        return touchModel;
+    }
+
+    private void saveTouchModel(boolean onlyIfMany) {
+        TouchModel m = touchModel;
+        if (m == null || m.unsaved() == 0 || (onlyIfMany && m.unsaved() < 60)) return;
+        Prefs.sp(this).edit().putString(Prefs.TOUCH_MODEL, m.save()).apply();
+    }
+
+    /** A word he finished just as he typed it, and a real word: his taps show where he aims. */
+    private void learnTaps(String typed) {
+        if (keys == null || dict == null || typed.length() < 2 || wordSwiped || wordPristine) return;
+        if (!typed.matches("[\\p{L}]+")) return;
+        Dict.Entry e = dict.lookup(typed);
+        if (e == null) return;
+        float[][] taps = tapsFor(typed);
+        if (taps == null) return;
+        keys.learnWord(typed, taps);
+        saveTouchModel(true);
+    }
+
     private void resetWord() {
         word.setLength(0);
         wordSwiped = false;
         wordNoCorrect = false;
+        wordPristine = false;
         swipeAlts.clear();
         cachedFor = null;
     }
@@ -3142,6 +3172,7 @@ public class MurmurIME extends InputMethodService {
             }
             if (word.length() == 0) startWord(ic);
             word.append(s);
+            wordPristine = false;
             ic.setComposingText(word, 1);
             autoSpace = false;
         } else if (s.length() > 1) {
@@ -3329,7 +3360,7 @@ public class MurmurIME extends InputMethodService {
         String out = typed;
         boolean keep = typed.equals(keepAsTyped);
         boolean code = shortcuts.containsKey(Clips.codeOf(typed));
-        if (correct && autocorrectOn && !wordSwiped && !wordNoCorrect && !keep && !code && dict != null) {
+        if (correct && autocorrectOn && !wordSwiped && !wordNoCorrect && !wordPristine && !keep && !code && dict != null) {
             Corrector.Result r = resultFor(typed);
             if (r != null && r.sure != null && capsOk(ic, typed)) out = r.sure;
         }
@@ -3337,6 +3368,7 @@ public class MurmurIME extends InputMethodService {
             Learn.keepTypedWord(this, typed);
             refreshUserWords();
         }
+        if (out.equals(typed) && !keep) learnTaps(typed);
         resetWord();
         keepAsTyped = null;
         if (ic != null) {
@@ -3379,10 +3411,12 @@ public class MurmurIME extends InputMethodService {
         popTap();
         autoSpace = false;
         if (word.length() > 0 && !wordShowing(ic)) {
-            // The app dropped or kept the word without telling us: delete like normal text.
+            // The app changed the word without telling us: pick up the word as it now stands
+            // before the cursor, so deleting still brings the suggestions back.
             ic.finishComposingText();
             resetWord();
             hideStrip();
+            reattachWord(ic);
         }
         if (word.length() > 0) {
             if (wordSwiped) {
@@ -3392,6 +3426,7 @@ public class MurmurIME extends InputMethodService {
                 int end = word.length();
                 int start = end >= 2 && Character.isSurrogatePair(word.charAt(end - 2), word.charAt(end - 1)) ? end - 2 : end - 1;
                 word.delete(start, end);
+                wordPristine = false;
             }
             if (word.length() == 0) {
                 ic.commitText("", 1);
@@ -3428,7 +3463,51 @@ public class MurmurIME extends InputMethodService {
             }
         }
         clearRevert();
+        // Deleting the space after a word ("hello |" to "hello|") makes it the word being typed
+        // again, so its suggestions come back as he keeps deleting.
+        CharSequence two = tmode() ? null : ic.getTextBeforeCursor(2, 0);
+        boolean backToWord = two != null && two.length() == 2 && Character.isWhitespace(two.charAt(1))
+                && isWordChar(two.charAt(0));
         deleteBackward();
+        if (backToWord && word.length() == 0) reattachWord(ic);
+    }
+
+    /**
+     * Makes the word right before the cursor the word being typed again, when the cursor sits at
+     * its end. Space won't change a word picked up this way until he edits it.
+     */
+    private void reattachWord(InputConnection ic) {
+        if (ic == null || !smartField || !suggestOn || word.length() > 0) return;
+        CharSequence sel = ic.getSelectedText(0);
+        if (sel != null && sel.length() > 0) return;
+        CharSequence after = ic.getTextAfterCursor(1, 0);
+        if (after != null && after.length() > 0 && isWordChar(after.charAt(0))) return;
+        CharSequence b = ic.getTextBeforeCursor(48, 0);
+        if (b == null || b.length() == 0) return;
+        String t = b.toString();
+        int start = t.length();
+        while (start > 0 && isWordChar(t.charAt(start - 1))) start--;
+        if (start == t.length() || t.length() - start > 30) return;
+        // Part of an address or a number ("me@mail", "x2", "site.com/abc"): leave it.
+        if (start > 0 && "@/.:_-#0123456789".indexOf(t.charAt(start - 1)) >= 0) return;
+        if (start == 0 && b.length() >= 48) return;
+        String w = t.substring(start);
+        if (!Character.isLetter(w.charAt(0)) || w.endsWith("'")) return;
+        for (int i = 0; i < w.length(); i++) if (Character.isDigit(w.charAt(i))) return;
+        ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
+        if (et == null || et.selectionStart < 0 || et.selectionStart != et.selectionEnd) return;
+        int cursor = et.startOffset + et.selectionStart;
+        if (cursor < w.length()) return;
+        if (!ic.setComposingRegion(cursor - w.length(), cursor)) return;
+        word.append(w);
+        wordNoCorrect = false;
+        wordPristine = true;
+        keepAsTyped = null;
+        scheduleSuggestions();
+    }
+
+    private static boolean isWordChar(char c) {
+        return Character.isLetter(c) || c == '\'';
     }
 
     /** True unless the text before the cursor clearly isn't the word being typed. */
@@ -3619,7 +3698,7 @@ public class MurmurIME extends InputMethodService {
                 if (n >= 3) break;
                 setCell(n++, s, s, CELL_WORD, false);
             }
-        } else if (r.sure != null && autocorrectOn && !tmode() && !wordNoCorrect && !typed.equals(keepAsTyped)
+        } else if (r.sure != null && autocorrectOn && !tmode() && !wordNoCorrect && !wordPristine && !typed.equals(keepAsTyped)
                 && capsOk(getCurrentInputConnection(), typed)) {
             // The fix a space will make, in bold; "typed" keeps the word as it is.
             setCell(n++, "“" + typed + "”", typed, CELL_KEEP, false);

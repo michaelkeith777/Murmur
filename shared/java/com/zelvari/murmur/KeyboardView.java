@@ -211,15 +211,50 @@ public class KeyboardView extends View {
     private final Key[] candKeys = new Key[8];
     /** How far above the touch point a letter tap is aimed, in letter rows. */
     static final float AIM_UP = 0.12f;
-    private float lastTapX, lastTapY;
+    private float lastTapX, lastTapY, lastRawX, lastRawY;
     private boolean lastTapLetter;
+    private TouchModel touchModel;
 
     /**
      * Where the last letter tap landed, in key units (key centres at whole numbers, like
-     * {@link Corrector}'s map), or null when the last tap wasn't a letter.
+     * {@link Corrector}'s map), or null when the last tap wasn't a letter. Items 2 and 3 are
+     * where the finger itself landed, before the learned shift, for {@link #learnWord}.
      */
     float[] lastTap() {
-        return lastTapLetter ? new float[]{lastTapX, lastTapY} : null;
+        return lastTapLetter ? new float[]{lastTapX, lastTapY, lastRawX, lastRawY} : null;
+    }
+
+    /** Where this person's taps land on each key, learned as they type. */
+    void setTouchModel(TouchModel m) {
+        touchModel = m;
+    }
+
+    /** 0 on a narrow screen (the Fold's cover screen), 1 on a wide one: learned apart. */
+    private int screenClass() {
+        return getWidth() / Math.max(1f, density) < 500 ? 0 : 1;
+    }
+
+    /**
+     * A word finished just as typed: each tap's distance from the centre of the letter it typed
+     * teaches the touch model. {@code taps} are this word's {@link #lastTap()} values.
+     */
+    void learnWord(String word, float[][] taps) {
+        if (touchModel == null || taps == null || taps.length != word.length() || keyW <= 0) return;
+        int screen = screenClass();
+        for (int i = 0; i < word.length(); i++) {
+            float[] t = taps[i];
+            if (t == null || t.length < 4) continue;
+            Key k = letterKey(Character.toLowerCase(word.charAt(i)));
+            if (k == null) continue;
+            float dx = t[2] - k.face.centerX() / keyW;
+            float dy = t[3] - (k.face.centerY() - lettersTop) / rowLetter;
+            touchModel.learn(screen, Character.toLowerCase(word.charAt(i)), dx, dy);
+        }
+    }
+
+    private Key letterKey(char c) {
+        for (Key k : keys) if (isLetter(k) && k.out.charAt(0) == c) return k;
+        return null;
     }
 
     public KeyboardView(Context context) {
@@ -576,6 +611,21 @@ public class KeyboardView extends View {
                     if (up != null && isLetter(up)) {
                         k = up;
                         y -= rowLetter * AIM_UP;
+                    }
+                    lastRawX = x / keyW;
+                    lastRawY = (y - lettersTop) / rowLetter;
+                    // Where this person's finger tends to land on that key, learned as they type.
+                    if (touchModel != null) {
+                        float[] o = touchModel.offset(screenClass(), k.out.charAt(0));
+                        if (o[0] != 0f || o[1] != 0f) {
+                            float sx = x - o[0] * keyW, sy = y - o[1] * rowLetter;
+                            Key moved = keyAt(sx, sy);
+                            if (moved != null && isLetter(moved)) {
+                                k = moved;
+                                x = sx;
+                                y = sy;
+                            }
+                        }
                     }
                     // Near the line between two letters, the word being typed decides.
                     k = aim(k, x, y);

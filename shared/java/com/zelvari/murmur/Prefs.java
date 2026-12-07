@@ -35,6 +35,8 @@ final class Prefs {
     static final String KEY_VIBRATE = "key_vibrate";
     /** Replace an obvious typo by itself on space ("Fix obvious misspellings"). On since 2.3.3. */
     static final String AUTO_REPLACE = "auto_replace";
+    /** Where his finger lands on each key, learned as he types (TouchModel). */
+    static final String TOUCH_MODEL = "touch_model";
     /** Suggestions the user tapped for a typed word, "typed\tpicked" per line, newest last. */
     static final String PICKS = "picks";
     /** Speak to translate: the target language, and whether it's on. */
