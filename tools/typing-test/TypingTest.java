@@ -62,7 +62,9 @@ public class TypingTest {
                 {"snd", "and"}, {"knwo", "know"}, {"yuo", "you"}, {"ypu", "you"}, {"hwo", "how"},
                 {"gpod", "good"}, {"wprk", "work"}, {"agian", "again"}, {"freind", "friend"}, {"goign", "going"},
                 {"realy", "really"}, {"comming", "coming"}, {"Teh", "The"}, {"ckme", "come"}, {"yhey", "they"},
-                {"qith", "with"}, {"ghink", "think"}, {"noney", "money"}};
+                {"qith", "with"}, {"ghink", "think"}, {"noney", "money"},
+                // Typed by Michael in Gmail search, Dec 7.
+                {"isnt", "isn't"}, {"gling", "going"}, {"woek", "work"}, {"thks", "this"}, {"ismt", "isn't"}};
         int fixed = 0;
         for (String[] f : fixes) {
             Corrector.Result r = Corrector.suggest(d, f[0], 3, null);

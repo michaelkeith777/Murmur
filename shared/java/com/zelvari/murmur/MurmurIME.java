@@ -3062,7 +3062,11 @@ public class MurmurIME extends InputMethodService {
         // Search boxes (chats, contacts, the web) search what he typed, so they aren't translated.
         int action = info != null ? info.imeOptions & EditorInfo.IME_MASK_ACTION : 0;
         searchField = var == InputType.TYPE_TEXT_VARIATION_FILTER || action == EditorInfo.IME_ACTION_SEARCH;
-        suggestOn = smartField && (type & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) == 0;
+        // Many apps (Gmail's search, some chat boxes) ask keyboards for "no suggestions".
+        // He wants typos fixed there too, so only a field that names itself as a user name,
+        // log-in or code box keeps suggestions and fixing off.
+        boolean noSuggest = (type & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0;
+        suggestOn = smartField && !(noSuggest && loginLike(info));
         autocorrectOn = suggestOn && Prefs.flag(this, Prefs.AUTO_REPLACE, true);
         if (keys != null) {
             boolean email = var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
@@ -3074,6 +3078,28 @@ public class MurmurIME extends InputMethodService {
             keys.setOptions(smartField && Prefs.flag(this, Prefs.SWIPE, true) && !translating,
                     Prefs.flag(this, Prefs.KEY_VIBRATE, true), Prefs.flag(this, Prefs.KEY_SOUND, false));
         }
+    }
+
+    /** A user name, log-in, code or token box: its hint or field name says so. */
+    private static boolean loginLike(EditorInfo info) {
+        if (info == null) return false;
+        String words = ((info.hintText != null ? info.hintText.toString() : "") + " "
+                + (info.fieldName != null ? info.fieldName : "") + " "
+                + (info.label != null ? info.label.toString() : "")).toLowerCase(java.util.Locale.ROOT);
+        String[] marks = {"user", "login", "log in", "sign in", "handle", "code", "otp", "pin",
+                "token", "coupon", "promo", "zip", "postal", "id", "serial", "key", "usuario", "código"};
+        for (String m : marks) {
+            int at = words.indexOf(m);
+            while (at >= 0) {
+                boolean startOk = at == 0 || !Character.isLetter(words.charAt(at - 1));
+                int end = at + m.length();
+                boolean endOk = end >= words.length() || !Character.isLetter(words.charAt(end))
+                        || m.equals("user") || m.equals("login");
+                if (startOk && endOk) return true;
+                at = words.indexOf(m, at + 1);
+            }
+        }
+        return false;
     }
 
     private void resetWord() {
