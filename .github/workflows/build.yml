@@ -31,6 +31,12 @@ jobs:
         continue-on-error: true
         run: ./gradlew --no-daemon -Pandroid.useAndroidX=true :app:testDebugUnitTest
 
+      # The pictures, printed into the log too, so they can be read where artifact downloads can't.
+      - name: Keyboard test pictures in the log
+        if: always()
+        continue-on-error: true
+        run: for f in app/build/pad-shots/*.png; do echo "PADSHOT $(basename $f) $(base64 -w0 $f)"; done
+
       - name: Keyboard test pictures and results
         if: always()
         continue-on-error: true
