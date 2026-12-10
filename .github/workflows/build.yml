@@ -29,7 +29,7 @@ jobs:
       # Layout tests for the keys (number pad etc.) on a simulated phone. They never hold back the APK.
       - name: Keyboard tests
         continue-on-error: true
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
+        run: ./gradlew --no-daemon -Pandroid.useAndroidX=true :app:testDebugUnitTest
 
       - name: Keyboard test pictures and results
         if: always()
