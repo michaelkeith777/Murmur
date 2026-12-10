@@ -10,8 +10,8 @@ android {
         applicationId 'com.zelvari.murmur'
         minSdk 26
         targetSdk 34
-        versionCode 40
-        versionName '2.3.6'
+        versionCode 41
+        versionName '2.3.7'
     }
 
     // The keyboard, AI client and settings keys are shared by the phone and watch apps.
@@ -50,4 +50,14 @@ android {
         abortOnError false
         checkReleaseBuilds false
     }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    // Keyboard layout tests on a simulated phone (no device needed).
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
 }

@@ -26,6 +26,22 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk murmur.apk
           cp wear/build/outputs/apk/debug/wear-debug.apk murmur-watch.apk
 
+      # Layout tests for the keys (number pad etc.) on a simulated phone. They never hold back the APK.
+      - name: Keyboard tests
+        continue-on-error: true
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: Keyboard test pictures and results
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: keyboard-tests
+          path: |
+            app/build/pad-shots
+            app/build/reports/tests
+            app/build/test-results
+
       - uses: actions/upload-artifact@v4
         with:
           name: murmur-apks

@@ -41,6 +41,9 @@ public class KeyboardView extends View {
 
         void onKeyMode();
 
+        /** The "123" key on the letters or the "ABC" key on the number pad. */
+        void onKeyPad();
+
         void onKeySwitch();
 
         void onKeyPicker();
@@ -77,7 +80,7 @@ public class KeyboardView extends View {
         boolean midWord();
     }
 
-    static final int CHAR = 0, SHIFT = 1, DEL = 2, MODE = 3, SWITCH = 4, SPACE = 5, ENTER = 6;
+    static final int CHAR = 0, SHIFT = 1, DEL = 2, MODE = 3, SWITCH = 4, SPACE = 5, ENTER = 6, PAD = 7;
     static final int SHIFT_OFF = 0, SHIFT_ONCE = 1, SHIFT_LOCK = 2;
 
     private static final class Key {
@@ -102,6 +105,18 @@ public class KeyboardView extends View {
     private static final String NUMBERS = "1234567890";
     private static final String[] LETTERS = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
     private static final String[] SYMBOLS = {"@#$%&-+()/", "*\"':;!?=_", "<>[]{}|\\"};
+    /**
+     * The phone-style number pad (2.3.7): a big 3x4 dial pad in the middle, + - . / down the left
+     * and right, delete, space, the way back to letters and Enter. Digits carry their phone letters.
+     */
+    private static final String[][] PAD_ROWS = {
+            {"+", "1", "2", "3"},
+            {"-", "4", "5", "6"},
+            {".", "7", "8", "9"},
+            {null, "*", "0", "#"}};
+    private static final String[] PAD_LETTERS = {"", "", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"};
+    /** Width of a digit next to the side keys on the pad. */
+    private static final float PAD_DIGIT = 1.35f;
 
     private final List<Key> keys = new ArrayList<>();
     private final float density;
@@ -129,6 +144,10 @@ public class KeyboardView extends View {
     private Listener listener;
     private Typing typing;
     private boolean symbols;
+    /** The number pad is showing in place of the letters. */
+    private boolean pad;
+    /** Height of one number pad row: the pad fills the same space as the letters. */
+    private float rowPad;
     /** The box takes an address: 0 no, 1 an email address, 2 a web address. */
     private int address;
     private int shift = SHIFT_OFF;
@@ -385,6 +404,24 @@ public class KeyboardView extends View {
         return symbols;
     }
 
+    /** Shows the phone-style number pad (true) or the letters (false), same height either way. */
+    void setPad(boolean on) {
+        if (on == pad) return;
+        pad = on;
+        touches.clear();
+        removeCallbacks(deleteRepeat);
+        removeCallbacks(longPress);
+        preview = null;
+        buildKeys();
+        requestLayout();
+        layoutKeys();
+        invalidate();
+    }
+
+    boolean pad() {
+        return pad;
+    }
+
     /** Letter centres in key units, for the swipe decoder. */
     float[][] letterGeometry() {
         return new float[][]{letterX.clone(), letterY.clone()};
@@ -394,6 +431,10 @@ public class KeyboardView extends View {
 
     private void buildKeys() {
         keys.clear();
+        if (pad) {
+            buildPad();
+            return;
+        }
         // Hiding the number row only hides it on the letters; the symbols page keeps its digits.
         rowNum = showNumbers || symbols ? rowNumShown : 0;
         if (showNumbers || symbols) for (char c : NUMBERS.toCharArray()) add(0, new Key(CHAR, String.valueOf(c), String.valueOf(c), 1, true));
@@ -403,7 +444,11 @@ public class KeyboardView extends View {
         add(3, symbols ? new Key(CHAR, "…", "…", 1.5f, true) : new Key(SHIFT, null, "⇧", 1.5f, false));
         for (char c : rows[2].toCharArray()) add(3, charKey(c));
         add(3, new Key(DEL, null, "⌫", 1.5f, false));
-        add(4, new Key(MODE, null, symbols ? "ABC" : "?123", 1.4f, true));
+        // 2.3.7: "123" opens the number pad in one tap; the symbols key is "?!#" so the two don't
+        // look alike. In address boxes the bottom row is already full, so no "123" there.
+        boolean padKey = !symbols && address == 0;
+        add(4, new Key(MODE, null, symbols ? "ABC" : "?!#", padKey ? 1.1f : 1.4f, true));
+        if (padKey) add(4, new Key(PAD, null, "123", 1.1f, true));
         add(4, new Key(SWITCH, null, "🌐", 1f, true));
         String c = address == 1 ? "@" : address == 2 ? "/" : ",";
         add(4, new Key(CHAR, c, c, 1f, false));
@@ -413,7 +458,28 @@ public class KeyboardView extends View {
         add(4, new Key(SPACE, " ", "space", address == 0 ? 3.6f : 3.2f, true));
         // One tap for the end of an email or web address, in the boxes that take one.
         if (address != 0) add(4, new Key(CHAR, ".com", ".com", 1.3f, true));
-        add(4, new Key(ENTER, null, "⏎", 1.5f, false));
+        add(4, new Key(ENTER, null, "⏎", padKey ? 1.35f : 1.5f, false));
+    }
+
+    /** Rows 1 to 4, each as tall as a quarter of the letters page (number row included). */
+    private void buildPad() {
+        rowNum = 0;
+        float lettersH = (showNumbers ? rowNumShown : 0) + 4 * rowLetter;
+        rowPad = lettersH / 4f;
+        for (int r = 0; r < 4; r++) {
+            String[] row = PAD_ROWS[r];
+            if (row[0] == null) add(r + 1, new Key(PAD, null, "ABC", 1f, true));
+            else add(r + 1, new Key(CHAR, row[0], row[0], 1f, false));
+            for (int i = 1; i < 4; i++) add(r + 1, new Key(CHAR, row[i], row[i], PAD_DIGIT, false));
+            if (r == 0) add(1, new Key(DEL, null, "⌫", 1f, false));
+            else if (r == 1) add(2, new Key(SPACE, " ", "␣", 1f, false));
+            else if (r == 2) add(3, new Key(CHAR, "/", "/", 1f, false));
+            else add(4, new Key(ENTER, null, "⏎", 1f, false));
+        }
+    }
+
+    private static boolean isDigitKey(Key k) {
+        return k.kind == CHAR && k.out != null && k.out.length() == 1 && k.out.charAt(0) >= '0' && k.out.charAt(0) <= '9';
     }
 
     private static Key charKey(char c) {
@@ -429,7 +495,7 @@ public class KeyboardView extends View {
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         int w = MeasureSpec.getSize(widthSpec);
-        int h = Math.round(rowNum + 4 * rowLetter);
+        int h = Math.round(pad ? 4 * rowPad : rowNum + 4 * rowLetter);
         setMeasuredDimension(w, h);
     }
 
@@ -445,8 +511,8 @@ public class KeyboardView extends View {
         keyW = w / 10f;
         lettersTop = rowNum;
         for (int row = 0; row < 5; row++) {
-            float top = row == 0 ? 0 : rowNum + (row - 1) * rowLetter;
-            float bottom = row == 0 ? rowNum : top + rowLetter;
+            float top = pad ? (row - 1) * rowPad : row == 0 ? 0 : rowNum + (row - 1) * rowLetter;
+            float bottom = pad ? top + rowPad : row == 0 ? rowNum : top + rowLetter;
             float total = 0;
             int count = 0;
             for (Key k : keys) {
@@ -457,7 +523,7 @@ public class KeyboardView extends View {
             if (count == 0) continue;
             // Rows with fewer than ten keys are centred (the "asdf" row sits half a key in),
             // but the edge keys still catch taps all the way to the edge.
-            float unit = row == 4 ? w / total : keyW;
+            float unit = row == 4 || pad ? w / total : keyW;
             float x = (w - unit * total) / 2f;
             int i = 0;
             for (Key k : keys) {
@@ -488,6 +554,7 @@ public class KeyboardView extends View {
             boolean down = isDown(k);
             int fill;
             if (k.kind == ENTER) fill = accent;
+            else if (pad) fill = isDigitKey(k) ? colorKey : colorMod;
             else if (k.kind == CHAR && k.row > 0 || k.kind == SPACE) fill = colorKey;
             else fill = colorMod;
             if (k.kind == SHIFT && shift != SHIFT_OFF) fill = blend(colorMod, accent, 0.45f);
@@ -501,13 +568,14 @@ public class KeyboardView extends View {
             trailPaint.setAlpha(Math.round(220 * trailAlpha));
             canvas.drawPath(trail, trailPaint);
         }
-        if (preview != null && !swiping) drawPreview(canvas, preview);
+        if (preview != null && !swiping && !pad) drawPreview(canvas, preview);
     }
 
     private void drawLabel(Canvas c, Key k) {
         String label = labelOf(k);
         boolean word = label.length() > 1 && (k.kind != CHAR || label.length() > 2);
         float size = k.kind == SPACE ? 13 : word ? 14 : k.small ? 17 : 22;
+        if (pad) size = isDigitKey(k) ? 27 : k.kind == PAD ? 16 : k.kind == SPACE ? 22 : 24;
         textPaint.setTextSize(size * density * (k.kind == CHAR ? labelScale : 1f));
         textPaint.setTypeface(k.kind == SHIFT && shift == SHIFT_LOCK ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         int color = k.kind == SPACE ? colorDim : k.kind == ENTER ? 0xFFFFFFFF : colorText;
@@ -516,7 +584,17 @@ public class KeyboardView extends View {
         if (k.kind == SHIFT && shift == SHIFT_LOCK) label = "⇪";
         Paint.FontMetrics fm = textPaint.getFontMetrics();
         float y = k.face.centerY() - (fm.ascent + fm.descent) / 2f;
+        String sub = pad && isDigitKey(k) ? PAD_LETTERS[k.out.charAt(0) - '0'] : "";
+        // The phone letters sit under the digit when the key is tall enough for both.
+        boolean roomForSub = !sub.isEmpty() && k.face.height() > 40 * density;
+        if (roomForSub) y -= 6 * density;
         c.drawText(label, k.face.centerX(), y, textPaint);
+        if (roomForSub) {
+            textPaint.setTextSize(9.5f * density);
+            textPaint.setTypeface(Typeface.DEFAULT);
+            textPaint.setColor(colorDim);
+            c.drawText(sub, k.face.centerX(), y + 14 * density, textPaint);
+        }
         if (isDot(k) && address == 0) {
             // A small ".com" at the top says what holding "." does.
             textPaint.setTextSize(9 * density);
@@ -659,7 +737,7 @@ public class KeyboardView extends View {
                     return true;
                 }
                 if (touches.size() == 1 && slide(e)) return true;
-                if (!swipeOn || symbols || touches.size() != 1) return true;
+                if (!swipeOn || symbols || pad || touches.size() != 1) return true;
                 int id = touches.keyAt(0);
                 Touch t = touches.valueAt(0);
                 int idx = e.findPointerIndex(id);
@@ -763,7 +841,7 @@ public class KeyboardView extends View {
      * neighbouring letter and the word being typed goes on far more often with that letter.
      */
     private Key aim(Key k, float x, float y) {
-        if (typing == null || symbols || k == null || !isLetter(k)) return k;
+        if (typing == null || symbols || pad || k == null || !isLetter(k)) return k;
         float tx = x / keyW, ty = (y - lettersTop) / rowLetter;
         int n = 0, geo = -1;
         for (Key c : keys) {
@@ -821,6 +899,9 @@ public class KeyboardView extends View {
                 break;
             case MODE:
                 if (listener != null) listener.onKeyMode();
+                break;
+            case PAD:
+                if (listener != null) listener.onKeyPad();
                 break;
             case SPACE:
             case SWITCH:

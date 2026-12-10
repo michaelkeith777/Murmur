@@ -40,6 +40,13 @@ last dictation.
 - The holographic core (Pilot's look) with lasers from the room's sound into the core. Layout fits the Fold's cover and inner screens.
 - Open it from its own "Murmur Listen" icon, the 👂 Listen chip under 文A on the keyboard, or Murmur's settings.
 
+## What's new in 2.3.7
+
+- **Number pad.** Tap **123** on the bottom row for a big phone-style pad: 1 to 9 and 0 with their phone letters, `* #`, `+ - . /`, delete, space, Enter and **ABC** back to letters. It's as tall as the letters, so nothing jumps, and it fills the width on the Fold's cover screen too.
+- **Opens by itself** in phone, number, date and PIN boxes.
+- **Nothing learned there.** In number, phone, PIN, password and card boxes (hints like card number, CVV, security code, expiration, SSN, account number), Murmur doesn't autocorrect, learn words, keep dictation style samples or save copies to the clipboard history.
+- The symbols key now reads **?!#** so it doesn't look like the 123 key. Email and web boxes keep their bottom row as it was.
+
 ## What's new in 2.2.1
 
 - **Facebook Messenger works.** Messenger draws its chat's name and messages without the usual text views, so Murmur read nothing there and the bar said "open a chat". Murmur now reads any view's text or description, takes "Active 5 minutes ago", "Seen" and the top bar's buttons out, and finds the messages between the top bar and the message box even when the chat's list isn't a standard one.

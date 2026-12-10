@@ -223,7 +223,11 @@ public class MurmurIME extends InputMethodService {
         clearRevert();
         autoSpace = false;
         hideStrip();
-        if (!restarting) symbols = false;
+        if (!restarting) {
+            symbols = false;
+            // 2.3.7: number, phone, date and PIN boxes open on the number pad.
+            pad = numberField(info);
+        }
         if (shift != SHIFT_LOCK) shift = SHIFT_OFF;
         showTonePicker(false);
         refreshTone();
@@ -252,6 +256,7 @@ public class MurmurIME extends InputMethodService {
                 : getResources().getDisplayMetrics().widthPixels);
         if (keys != null) {
             keys.setSymbols(symbols);
+            keys.setPad(pad);
             keys.setShift(shift);
             keys.setAccent(toneColor);
             refreshUserWords();
@@ -611,7 +616,7 @@ public class MurmurIME extends InputMethodService {
                 if (!inserted) {
                     render("No text field to type into");
                 } else {
-                    if (sample) Learn.addSample(this, fText);
+                    if (sample && !privateBox(getCurrentInputEditorInfo())) Learn.addSample(this, fText);
                     render(fNote != null ? fNote : fillScreen ? fText : "Done · ↶ undoes it");
                     boolean handBack = oneShot || Prefs.flag(this, Prefs.AUTO_RETURN, false);
                     oneShot = false;
@@ -684,7 +689,7 @@ public class MurmurIME extends InputMethodService {
         lastText = text;
         undoRestore = null;
         EditorInfo info = getCurrentInputEditorInfo();
-        if (at >= 0 && info != null) {
+        if (at >= 0 && info != null && !privateBox(info)) {
             learnText = text;
             learnStart = at + (needsSpace ? 1 : 0);
             learnField = fieldKey(info);
@@ -829,6 +834,10 @@ public class MurmurIME extends InputMethodService {
      */
     private String learnFromFixes(EditorInfo info) {
         if (learnText == null || learnStart < 0 || info == null) return null;
+        if (privateBox(info)) {
+            learnText = null;
+            return null;
+        }
         if (!fieldKey(info).equals(learnField)) return null;
         if (!Prefs.flag(this, Prefs.LEARN, true)) {
             learnText = null;
@@ -2486,13 +2495,8 @@ public class MurmurIME extends InputMethodService {
         boolean history = Prefs.flag(this, Prefs.CLIP_HISTORY, true);
         if (!history && !Translate.texting(this)) return;
         // Never keep what's copied while a password field is open.
-        EditorInfo info = getCurrentInputEditorInfo();
-        if (info != null) {
-            int var = info.inputType & InputType.TYPE_MASK_VARIATION;
-            if (var == InputType.TYPE_TEXT_VARIATION_PASSWORD || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-                    || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    || var == InputType.TYPE_NUMBER_VARIATION_PASSWORD) return;
-        }
+        // 2.3.7: nor while a number, phone, PIN or card box is open.
+        if (privateBox(getCurrentInputEditorInfo())) return;
         try {
             if (clipboard == null || !clipboard.hasPrimaryClip()) return;
             ClipData clip = clipboard.getPrimaryClip();
@@ -2735,7 +2739,7 @@ public class MurmurIME extends InputMethodService {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
         if (passwordField()) {
-            render("Murmur doesn't save what's in a password box");
+            render("Murmur doesn't save what's in a password, card or number box");
             closePanel();
             return;
         }
@@ -2761,12 +2765,7 @@ public class MurmurIME extends InputMethodService {
     }
 
     private boolean passwordField() {
-        EditorInfo info = getCurrentInputEditorInfo();
-        if (info == null) return false;
-        int var = info.inputType & InputType.TYPE_MASK_VARIATION;
-        return var == InputType.TYPE_TEXT_VARIATION_PASSWORD || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-                || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                || var == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        return privateBox(getCurrentInputEditorInfo());
     }
 
     private void fillShortcuts() {
@@ -2885,6 +2884,13 @@ public class MurmurIME extends InputMethodService {
     private String keepAsTyped;
     private final List<String> swipeAlts = new ArrayList<>();
     private boolean smartField, suggestOn, autocorrectOn, searchField;
+    /** The number pad is up in place of the letters. */
+    private boolean pad;
+    /**
+     * A number, phone, PIN, password or card box: nothing typed or said here is learned, saved
+     * as a style sample, or kept from the clipboard (his rule, 2.3.7).
+     */
+    private boolean privateField;
     /** The last autocorrect, so backspace right after it brings back what was typed. */
     private String revertFrom, revertTo, revertSep;
     /** A space added after a picked suggestion; punctuation typed next moves in front of it. */
@@ -2935,6 +2941,18 @@ public class MurmurIME extends InputMethodService {
                 keys.setSymbols(!keys.symbols());
                 symbols = keys.symbols();
                 if (!symbols) updateAutoShift();
+            }
+
+            @Override
+            public void onKeyPad() {
+                // One tap between the letters and the phone-style number pad.
+                pad = !keys.pad();
+                if (pad) {
+                    symbols = false;
+                    keys.setSymbols(false);
+                }
+                keys.setPad(pad);
+                if (!pad) updateAutoShift();
             }
 
             @Override
@@ -3065,7 +3083,8 @@ public class MurmurIME extends InputMethodService {
         boolean address = var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
                 || var == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
                 || var == InputType.TYPE_TEXT_VARIATION_URI;
-        smartField = cls == InputType.TYPE_CLASS_TEXT && !secret && !address;
+        privateField = privateBox(info);
+        smartField = cls == InputType.TYPE_CLASS_TEXT && !secret && !address && !privateField;
         // Search boxes (chats, contacts, the web) search what he typed, so they aren't translated.
         int action = info != null ? info.imeOptions & EditorInfo.IME_MASK_ACTION : 0;
         searchField = var == InputType.TYPE_TEXT_VARIATION_FILTER || action == EditorInfo.IME_ACTION_SEARCH;
@@ -3085,6 +3104,48 @@ public class MurmurIME extends InputMethodService {
             keys.setOptions(smartField && Prefs.flag(this, Prefs.SWIPE, true) && !translating,
                     Prefs.flag(this, Prefs.KEY_VIBRATE, true), Prefs.flag(this, Prefs.KEY_SOUND, false));
         }
+    }
+
+    /** Number, phone, date and time boxes (PINs included) open on the number pad. */
+    static boolean numberField(EditorInfo info) {
+        if (info == null) return false;
+        int cls = info.inputType & InputType.TYPE_MASK_CLASS;
+        return cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
+                || cls == InputType.TYPE_CLASS_DATETIME;
+    }
+
+    /** A password of any kind (text or number). */
+    static boolean secretField(EditorInfo info) {
+        if (info == null) return false;
+        int cls = info.inputType & InputType.TYPE_MASK_CLASS;
+        int var = info.inputType & InputType.TYPE_MASK_VARIATION;
+        if (cls == InputType.TYPE_CLASS_NUMBER) return var == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        if (cls != InputType.TYPE_CLASS_TEXT) return false;
+        return var == InputType.TYPE_TEXT_VARIATION_PASSWORD || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+    }
+
+    /**
+     * Boxes whose contents Murmur never learns from or keeps: numbers, phones, dates, passwords,
+     * and text boxes whose hint or name says card, CVV, security code, PIN, SSN or account number.
+     */
+    static boolean privateBox(EditorInfo info) {
+        if (info == null) return false;
+        if (numberField(info) || secretField(info)) return true;
+        return cardLike(((info.hintText != null ? info.hintText.toString() : "") + " "
+                + (info.fieldName != null ? info.fieldName : "") + " "
+                + (info.label != null ? info.label.toString() : "")));
+    }
+
+    /** The words a card, PIN or account box goes by (English and Spanish). */
+    static boolean cardLike(String text) {
+        String words = " " + text.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ") + " ";
+        String[] marks = {" card number ", " credit card ", " debit card ", " card no ", " cardnumber ", " cc number ",
+                " cvv ", " cvc ", " cvv2 ", " security code ", " expiration ", " expiry ", " exp date ",
+                " pin ", " ssn ", " social security ", " account number ", " routing ", " iban ",
+                " número de tarjeta ", " código de seguridad "};
+        for (String m : marks) if (words.contains(m)) return true;
+        return false;
     }
 
     /** A user name, log-in, code or token box: its hint or field name says so. */
